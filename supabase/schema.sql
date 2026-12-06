@@ -5,10 +5,16 @@
 create table if not exists public.allowed_users (email text primary key);
 alter table public.allowed_users enable row level security; -- no policies: only editable from the SQL editor
 
-create or replace function public.is_allowed() returns boolean
+-- The check lives in a private schema so it isn't callable through the public API.
+create schema if not exists private;
+revoke all on schema private from public, anon;
+grant usage on schema private to authenticated;
+create or replace function private.is_allowed() returns boolean
 language sql stable security definer set search_path = public as $$
   select exists (select 1 from public.allowed_users where email = lower(auth.jwt() ->> 'email'))
 $$;
+revoke all on function private.is_allowed() from public, anon;
+grant execute on function private.is_allowed() to authenticated;
 
 -- Brands -----------------------------------------------------------------
 create table if not exists public.brands (
@@ -87,9 +93,15 @@ begin
   foreach t in array array['brands','uploads','drafts','adtests'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('drop policy if exists studio_access on public.%I', t);
-    execute format('create policy studio_access on public.%I for all to authenticated using (public.is_allowed()) with check (public.is_allowed())', t);
+    execute format('create policy studio_access on public.%I for all to authenticated using (private.is_allowed()) with check (private.is_allowed())', t);
   end loop;
 end $$;
+
+-- Table privileges: signed-in users only (row rules above still apply)
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.brands, public.uploads, public.drafts, public.adtests to authenticated;
+revoke all on public.brands, public.uploads, public.drafts, public.adtests, public.allowed_users from anon;
+revoke all on public.allowed_users from authenticated;
 
 -- Live updates in the browser ---------------------------------------------
 do $$
@@ -112,10 +124,11 @@ on conflict (id) do update set public = true;
 
 drop policy if exists studio_media_insert on storage.objects;
 create policy studio_media_insert on storage.objects for insert to authenticated
-  with check (bucket_id = 'media' and public.is_allowed());
+  with check (bucket_id = 'media' and private.is_allowed());
 drop policy if exists studio_media_delete on storage.objects;
 create policy studio_media_delete on storage.objects for delete to authenticated
-  using (bucket_id = 'media' and public.is_allowed());
+  using (bucket_id = 'media' and private.is_allowed());
 
--- ↓↓ Put your own login email here, then run ↓↓
-insert into public.allowed_users (email) values (lower('you@example.com')) on conflict do nothing;
+-- ↓↓ Create the login under Authentication → Users → Add user (tick Auto Confirm),
+--    then put the same email here and run this line ↓↓
+-- insert into public.allowed_users (email) values (lower('you@example.com')) on conflict do nothing;
