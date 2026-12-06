@@ -1,0 +1,38 @@
+# Content Studio
+
+Upload photos and videos for **HypebaySG** and **Dopamuse**, add a brief, and approve the Instagram and TikTok posts Claude drafts. You can comment on a draft to get a rewrite, and approve Instagram A/B ad tests before they spend money.
+
+- **Front end:** a static site (`index.html`, `app.js`, `config.js`) served by GitHub Pages.
+- **Back end:** [Supabase](https://supabase.com) for the database, email sign-in and media storage.
+- **Drafting and posting:** a scheduled Claude task reads and writes the same Supabase tables.
+
+## Setup (about 15 minutes)
+
+### 1. Supabase
+1. Create a free project at supabase.com. Singapore is the closest region.
+2. Open **SQL Editor → New query** and paste in `supabase/schema.sql`. Change `you@example.com` on the last line to your own email, then click **Run**.
+3. Under **Authentication → URL Configuration**, set **Site URL** to your GitHub Pages address, e.g. `https://<user>.github.io/<repo>/`. Add the same address under **Redirect URLs**.
+4. Under **Project Settings → API**, copy the **Project URL** and the **publishable (anon) key** into `config.js`, then commit.
+   Never put the **secret / service_role** key in this repo. Only the scheduled task gets that key, through its secure credential store.
+
+To let someone else in, run `insert into allowed_users (email) values ('them@example.com');` in the SQL editor.
+
+### 2. GitHub Pages
+1. In the repo, open **Settings → Pages** and set **Source** to **GitHub Actions**.
+2. Push to `main`. The workflow in `.github/workflows/pages.yml` deploys the site, and the address appears under **Actions** and **Settings → Pages**.
+   Pages on a private repo needs a paid GitHub plan. On the free plan, make the repo public. The code holds no secrets, and the data stays behind sign-in.
+
+### 3. Scheduled task (Claude)
+The task needs:
+- network access to `<project-ref>.supabase.co`, plus `graph.facebook.com` and `open.tiktokapis.com` for posting;
+- the Supabase **secret key**, saved as a credential for the Supabase host, sent in the `apikey` header;
+- non-secret settings: `SUPABASE_URL`, and the Instagram account IDs per brand (`IG_USER_ID_HYPEBAYSG`, `IG_USER_ID_DOPAMUSE`).
+
+Instagram downloads media straight from the public `media` bucket, so you don't need a separate media host.
+
+## How it flows
+`uploads` (queued) → Claude writes `drafts` (review) → you approve, or comment to get `changes` → Claude posts and marks it `posted`.
+`adtests`: you request one → Claude writes versions A and B (review) → you approve → Claude creates the campaign paused, checks it, then launches it.
+
+## Privacy note
+Media files are in a **public** bucket, because Instagram can only publish from a public URL. File names are random, so they can't be guessed, but anyone who has a file's link can open it. Don't upload anything you wouldn't post.

@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Content Studio</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800&family=Inter:wght@400;500;600&display=swap">
+<style>
+/* VOICE: a working studio desk — quick, confident, no fuss.
+   IDEA: a photographer's contact sheet; picks get circled in red grease pencil.
+   PICTURE: the upload sheet itself — sprocketed frames that fill as you drop media.
+   COLOUR and TYPE: white paper, film-black band, grease-pencil red accent; Archivo + Inter.
+   LAYOUT: black header band with brand + tabs, one working view below, stacked on phones. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#111111);--ink:light-dark(#141414,#efefec);--mute:light-dark(#62625e,#a3a39d);--line:light-dark(#e3e3df,#2c2c2a);--card:light-dark(#f6f6f3,#1a1a19);--film:#161616;--red:#e2321d;--ok:#1f8a4c;--hb:#e2321d;--dm:#7a5cff}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Archivo,Inter,sans-serif;line-height:1.05;text-wrap:balance;margin:0}
+h1{font-size:clamp(30px,4.4vw,48px);font-weight:800}h2{font-size:24px;font-weight:700}h3{font-size:17px;font-weight:700}
+.band{padding:clamp(22px,3.4vw,52px) max(5vw,16px)}.wrap{max-width:1240px;margin:0 auto}
+header{background:var(--film);color:#f3f3ef;padding:18px max(5vw,16px) 0}
+.top{display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;max-width:1240px;margin:0 auto}
+.top p{margin:4px 0 0;color:#b9b9b3;font-size:15px}
+.brands{display:flex;gap:6px;flex-wrap:wrap}
+.chip{border:1px solid #444;background:transparent;color:#eee;border-radius:99px;padding:0 16px;min-height:40px;font:600 14px Inter;cursor:pointer;display:inline-flex;align-items:center;gap:8px}
+.chip i{width:9px;height:9px;border-radius:50%;display:inline-block}
+.chip[aria-pressed=true]{background:#f3f3ef;color:#111;border-color:#f3f3ef}
+nav{display:flex;gap:2px;max-width:1240px;margin:18px auto 0;overflow-x:auto}
+nav a{flex:none;color:#bdbdb7;text-decoration:none;padding:12px 16px;font:600 15px Inter;border-bottom:3px solid transparent}
+nav a[aria-current=page]{color:#fff;border-color:var(--red)}
+nav a b{background:var(--red);color:#fff;border-radius:99px;font-size:12px;padding:1px 7px;margin-left:6px}
+.sheet{background:var(--film);border-radius:6px;padding:26px 18px;position:relative;min-height:260px;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;align-content:start;cursor:pointer;outline-offset:4px}
+.sheet::before,.sheet::after{content:"";position:absolute;left:10px;right:10px;height:9px;background:repeating-linear-gradient(90deg,#fff3 0 12px,transparent 12px 26px)}
+.sheet::before{top:8px}.sheet::after{bottom:8px}
+.sheet.drag{box-shadow:0 0 0 3px var(--red)}
+.frame{aspect-ratio:4/5;background:#2a2a2a;border-radius:3px;overflow:hidden;position:relative}
+.frame img,.frame video{width:100%;height:100%;object-fit:cover;display:block}
+.frame button{position:absolute;top:6px;right:6px;width:32px;height:32px;border-radius:50%;border:0;background:#000b;color:#fff;font-size:18px;cursor:pointer}
+.frame span{position:absolute;left:6px;bottom:6px;background:#000b;color:#fff;font-size:12px;padding:1px 6px;border-radius:3px}
+.empty{grid-column:1/-1;color:#cfcfc9;text-align:center;align-self:center;padding:46px 10px}
+.empty strong{display:block;font:700 22px Archivo;color:#fff;margin-bottom:4px}
+.grid2{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:28px;margin-top:22px}
+@media(max-width:860px){.grid2{grid-template-columns:minmax(0,1fr)}}
+label{display:block;font-weight:600;font-size:14px;margin:14px 0 6px}
+textarea,input,select{width:100%;font:16px/1.45 Inter;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px 12px;min-height:44px}
+textarea{resize:vertical}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+.btn{min-height:44px;padding:0 18px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:600 15px Inter;cursor:pointer}
+.btn.pri{background:var(--red);border-color:var(--red);color:#fff}.btn.ok{background:var(--ok);border-color:var(--ok);color:#fff}
+.btn:disabled{opacity:.5;cursor:default}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.std{background:var(--card);border-radius:6px;padding:14px 16px;font-size:15px;color:var(--mute);white-space:pre-wrap;max-height:180px;overflow:auto}
+.note{font-size:13px;color:var(--mute)}
+.list{display:grid;gap:10px;margin-top:12px}
+.item{display:grid;grid-template-columns:64px minmax(0,1fr) auto;gap:12px;align-items:center;border-top:1px solid var(--line);padding-top:10px}
+.thumb{width:64px;height:64px;border-radius:4px;object-fit:cover;background:var(--card)}
+.tag{font:600 12px Inter;padding:2px 9px;border-radius:99px;background:var(--card);white-space:nowrap}
+.tag.queued{background:#fff1c2;color:#6b4a00}.tag.drafted,.tag.review{background:#e5ecff;color:#22379a}.tag.changes{background:#ffe2dc;color:#8d1c0d}.tag.approved{background:#d9f3e3;color:#0f5a2f}.tag.posted{background:#141414;color:#fff}.tag.rejected{background:#eee;color:#555}
+.filters{display:flex;gap:6px;flex-wrap:wrap;margin:18px 0}
+.filters .chip{border-color:var(--line);color:var(--ink)}.filters .chip[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.draft{border:1px solid var(--line);border-radius:8px;padding:18px;margin-bottom:22px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:22px}
+.draft.approved{box-shadow:inset 0 0 0 3px var(--ok)}
+@media(max-width:860px){.draft{grid-template-columns:minmax(0,1fr)}}
+.strip{display:flex;gap:8px;overflow-x:auto;scroll-snap-type:x mandatory;background:var(--film);padding:10px;border-radius:6px}
+.strip>*{flex:0 0 78%;max-width:320px;scroll-snap-align:start;aspect-ratio:4/5;object-fit:cover;border-radius:3px;background:#222}
+.cap{white-space:pre-wrap}
+.thread{border-left:3px solid var(--red);padding-left:12px;margin:12px 0;display:grid;gap:8px;font-size:15px}
+.thread .who{font-size:12px;color:var(--mute)}
+.variants{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin:14px 0}
+.var{background:var(--card);border-radius:6px;padding:14px}
+.var img,.var video{width:100%;aspect-ratio:1;object-fit:cover;border-radius:4px;margin-bottom:8px;background:#222}
+.var b{font:800 28px Archivo;color:var(--red)}
+.facts{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--mute)}
+.facts span{white-space:nowrap}
+.setup{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:28px}
+.panel{border-top:4px solid var(--c,var(--red));padding-top:14px}
+.banner{background:#fff1c2;color:#4d3600;border-radius:6px;padding:12px 16px;margin-bottom:16px;font-size:15px}
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:6px;font-weight:600;opacity:0;transition:opacity .2s;pointer-events:none}
+.toast.on{opacity:1}
+@media(prefers-reduced-motion:reduce){.toast{transition:none}}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <div><h1>Content Studio</h1><p>Drop the raw shots, add a brief, approve what Claude drafts.</p></div>
+    <div class="row"><div class="brands" id="brandChips" role="group" aria-label="Brand"></div><button class="chip" id="signOut" hidden>Sign out</button></div>
+  </div>
+  <nav id="tabs" hidden>
+    <a href="#upload">Upload</a><a href="#review">Review <b id="nReview" hidden></b></a><a href="#ads">A/B ads <b id="nAds" hidden></b></a><a href="#setup">Brand setup</a>
+  </nav>
+</header>
+
+<main class="band"><div class="wrap">
+  <div class="banner" id="offline" hidden></div>
+  <section id="v-login" hidden>
+    <form id="loginForm" style="max-width:440px">
+      <h2>Sign in</h2>
+      <p class="note">We'll email you a sign-in link. Only addresses on the studio's allow list can see anything.</p>
+      <label for="loginEmail">Email</label>
+      <input id="loginEmail" type="email" autocomplete="email" required>
+      <div class="row" style="margin-top:14px"><button class="btn pri" type="submit">Email me a link</button><span class="note" id="loginStatus"></span></div>
+    </form>
+  </section>
+
+  <section id="v-upload">
+    <div class="sheet" id="sheet" tabindex="0" role="button" aria-label="Add photos or videos">
+      <div class="empty" id="sheetEmpty"><strong>Drop photos and videos here</strong>or click to choose files. JPG, PNG, WebP, MP4, MOV up to 50 MB each.</div>
+    </div>
+    <input type="file" id="file" accept="image/*,video/*" multiple hidden>
+    <div class="grid2">
+      <form id="upForm">
+        <label for="upBrand">Brand</label>
+        <select id="upBrand"></select>
+        <label for="upPrompt">What's this batch about?</label>
+        <textarea id="upPrompt" rows="5" placeholder="e.g. New drop: Travis Scott Jordan 1 Low Mocha, sizes US 8–11 in stock. Push urgency, mention free same-day delivery in SG."></textarea>
+        <label for="upGoal">Format</label>
+        <select id="upGoal"><option value="auto">Let Claude choose</option><option value="carousel">Carousel post</option><option value="reel">Reel / TikTok video</option><option value="single">Single image post</option><option value="story">Story</option></select>
+        <div class="row" style="margin-top:16px"><button class="btn pri" id="upBtn" type="submit">Send to the queue</button><span class="note" id="upStatus"></span></div>
+      </form>
+      <div>
+        <h3>Standard prompt applied</h3>
+        <p class="note" style="margin:4px 0 8px">Edit it under Brand setup. Claude reads it before your brief.</p>
+        <div class="std" id="stdPreview"></div>
+        <h3 style="margin-top:24px">Recent batches</h3>
+        <div class="list" id="upList"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="v-review" hidden>
+    <h2>Drafts to review</h2>
+    <div class="filters" id="revFilters"></div>
+    <div id="drafts"></div>
+  </section>
+
+  <section id="v-ads" hidden>
+    <h2>Instagram A/B ad tests</h2>
+    <p class="note">Claude sets up each test as two ad variants with one difference between them. Nothing spends money until you approve. Approved tests launch through Meta's Marketing API as a split test.</p>
+    <form id="adReq" class="draft" style="grid-template-columns:minmax(0,1fr)">
+      <h3>Request a new test</h3>
+      <div class="setup" style="gap:12px">
+        <div><label for="adFrom">Start from an approved post</label><select id="adFrom"></select></div>
+        <div><label for="adVar">What to test</label><select id="adVar"><option>Creative (image/video)</option><option>Primary text / hook</option><option>Headline + CTA</option><option>Audience</option></select></div>
+        <div><label for="adBudget">Daily budget (SGD)</label><input id="adBudget" type="number" min="5" step="1" value="20"></div>
+        <div><label for="adDays">Run for (days)</label><input id="adDays" type="number" min="3" max="30" value="7"></div>
+      </div>
+      <label for="adNote">Notes for Claude</label>
+      <textarea id="adNote" rows="2" placeholder="e.g. Target 18–34 in Singapore who follow sneaker resale pages. Optimise for link clicks."></textarea>
+      <div class="row" style="margin-top:12px"><button class="btn pri" type="submit">Request test</button></div>
+    </form>
+    <div class="filters" id="adFilters"></div>
+    <div id="adList"></div>
+  </section>
+
+  <section id="v-setup" hidden>
+    <h2>Brand setup</h2>
+    <p class="note" style="margin-bottom:22px">These settings go to Claude on every run. Keep API tokens out of here. They belong in the scheduled task's environment, not the database.</p>
+    <div class="setup" id="setupForms"></div>
+  </section>
+</div></main>
+<div class="toast" id="toast" role="status"></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

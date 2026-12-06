@@ -1,0 +1,6 @@
+// Fill these in from Supabase → Project Settings → API.
+// Both are safe to publish: the publishable/anon key only allows what the
+// row-level security rules in supabase/schema.sql allow (allow-listed emails only).
+// NEVER put the secret / service_role key here.
+export const SUPABASE_URL = "https://PASTE-PROJECT-REF.supabase.co";
+export const SUPABASE_ANON_KEY = "PASTE-PUBLISHABLE-OR-ANON-KEY";
