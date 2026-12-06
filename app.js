@@ -26,7 +26,7 @@ if (!/^https:\/\/.+\.supabase\.co$/.test(SUPABASE_URL) || !SUPABASE_ANON_KEY || 
   banner("Setup needed: put your Supabase project URL and publishable (anon) key in config.js.");
   throw new Error("config.js not filled in");
 }
-const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { flowType: "pkce", detectSessionInUrl: true, persistSession: true } });
+const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } });
 
 /* ---------- views ---------- */
 const views = ["upload", "review", "ads", "setup"];
@@ -41,12 +41,17 @@ function route() {
 addEventListener("hashchange", route);
 
 /* ---------- auth ---------- */
+const savedEmail = lget("cs-email");
+if (savedEmail) $("#loginEmail").value = savedEmail;
 $("#loginForm").addEventListener("submit", async e => {
   e.preventDefault();
-  const email = $("#loginEmail").value.trim(); const st = $("#loginStatus");
-  st.textContent = "Sending…";
-  const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname } });
-  st.textContent = error ? "Couldn't send: " + error.message : "Check your inbox for the link.";
+  const email = $("#loginEmail").value.trim(), pass = $("#loginPass"), st = $("#loginStatus"), btn = $("#loginBtn");
+  btn.disabled = true; st.textContent = "Signing in…";
+  const { data, error } = await sb.auth.signInWithPassword({ email, password: pass.value });
+  btn.disabled = false; pass.value = "";
+  if (error) { st.textContent = /invalid/i.test(error.message) ? "Wrong email or password." : "Couldn't sign in: " + error.message; return; }
+  lset("cs-email", email); st.textContent = "";
+  if (!signedIn && data.session) { signedIn = true; route(); start(data.session); }
 });
 $("#signOut").addEventListener("click", async () => { await sb.auth.signOut(); location.reload(); });
 

@@ -98,10 +98,12 @@ textarea{resize:vertical}
   <section id="v-login" hidden>
     <form id="loginForm" style="max-width:440px">
       <h2>Sign in</h2>
-      <p class="note">We'll email you a sign-in link. Only addresses on the studio's allow list can see anything.</p>
+      <p class="note">Only accounts on the studio's allow list can see anything.</p>
       <label for="loginEmail">Email</label>
-      <input id="loginEmail" type="email" autocomplete="email" required>
-      <div class="row" style="margin-top:14px"><button class="btn pri" type="submit">Email me a link</button><span class="note" id="loginStatus"></span></div>
+      <input id="loginEmail" type="email" autocomplete="username" required>
+      <label for="loginPass">Password</label>
+      <input id="loginPass" type="password" autocomplete="current-password" required>
+      <div class="row" style="margin-top:14px"><button class="btn pri" id="loginBtn" type="submit">Sign in</button><span class="note" id="loginStatus" role="status"></span></div>
     </form>
   </section>
 

@@ -11,7 +11,7 @@ Upload photos and videos for **HypebaySG** and **Dopamuse**, add a brief, and ap
 ### 1. Supabase
 1. Create a free project at supabase.com. Singapore is the closest region.
 2. Open **SQL Editor → New query** and paste in `supabase/schema.sql`. Change `you@example.com` on the last line to your own email, then click **Run**.
-3. Under **Authentication → URL Configuration**, set **Site URL** to your GitHub Pages address, e.g. `https://<user>.github.io/<repo>/`. Add the same address under **Redirect URLs**.
+3. Under **Authentication → Users → Add user**, create a login with an email and password, and tick **Auto Confirm User**. Then add the same email to `allowed_users` (see below). Under **Authentication → Sign In / Providers**, turn off **Allow new users to sign up**, so only users you create can log in.
 4. Under **Project Settings → API**, copy the **Project URL** and the **publishable (anon) key** into `config.js`, then commit.
    Never put the **secret / service_role** key in this repo. Only the scheduled task gets that key, through its secure credential store.
 
