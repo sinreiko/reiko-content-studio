@@ -56,7 +56,7 @@ textarea{resize:vertical}
 .item{display:grid;grid-template-columns:64px minmax(0,1fr) auto;gap:12px;align-items:center;border-top:1px solid var(--line);padding-top:10px}
 .thumb{width:64px;height:64px;border-radius:4px;object-fit:cover;background:var(--card)}
 .tag{font:600 12px Inter;padding:2px 9px;border-radius:99px;background:var(--card);white-space:nowrap}
-.tag.queued{background:#fff1c2;color:#6b4a00}.tag.drafted,.tag.review{background:#e5ecff;color:#22379a}.tag.changes{background:#ffe2dc;color:#8d1c0d}.tag.approved{background:#d9f3e3;color:#0f5a2f}.tag.posted{background:#141414;color:#fff}.tag.rejected{background:#eee;color:#555}
+.tag.queued{background:#fff1c2;color:#6b4a00}.tag.generating,.tag.rewriting{background:#ece6ff;color:#3d2a99}.err{color:var(--red);font-size:13px}.tag.drafted,.tag.review{background:#e5ecff;color:#22379a}.tag.changes{background:#ffe2dc;color:#8d1c0d}.tag.approved{background:#d9f3e3;color:#0f5a2f}.tag.posted{background:#141414;color:#fff}.tag.rejected{background:#eee;color:#555}
 .filters{display:flex;gap:6px;flex-wrap:wrap;margin:18px 0}
 .filters .chip{border-color:var(--line);color:var(--ink)}.filters .chip[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 .draft{border:1px solid var(--line);border-radius:8px;padding:18px;margin-bottom:22px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:22px}
@@ -120,7 +120,8 @@ textarea{resize:vertical}
         <textarea id="upPrompt" rows="5" placeholder="e.g. New drop: Travis Scott Jordan 1 Low Mocha, sizes US 8–11 in stock. Push urgency, mention free same-day delivery in SG."></textarea>
         <label for="upGoal">Format</label>
         <select id="upGoal"><option value="auto">Let Claude choose</option><option value="carousel">Carousel post</option><option value="reel">Reel / TikTok video</option><option value="single">Single image post</option><option value="story">Story</option></select>
-        <div class="row" style="margin-top:16px"><button class="btn pri" id="upBtn" type="submit">Send to the queue</button><span class="note" id="upStatus"></span></div>
+        <div class="row" style="margin-top:16px"><button class="btn pri" id="genBtn" type="submit" value="now">Generate now</button><button class="btn" id="upBtn" type="submit" value="queue">Send to the queue</button></div>
+        <p class="note" id="upStatus" role="status" style="margin:8px 0 0">Generate now: a draft is ready in Review in about a minute. Queue: drafted within 30 minutes.</p>
       </form>
       <div>
         <h3>Standard prompt applied</h3>

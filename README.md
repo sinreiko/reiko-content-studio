@@ -30,6 +30,12 @@ The task needs:
 
 Instagram downloads media straight from the public `media` bucket, so you don't need a separate media host.
 
+### 4. Claude drafting (Generate now + the queue)
+- The `generate` Edge Function (`supabase/functions/generate`) calls the Claude API. Set its secret in Supabase: **Edge Functions → Secrets → `ANTHROPIC_API_KEY`**. You get the key from console.anthropic.com. This is billed per use, separately from a Claude.ai subscription; expect roughly US$0.05–0.15 per draft.
+- **Generate now** drafts straight away. **Send to the queue** is picked up by a timer inside Supabase every 30 minutes (`supabase/002_generate.sql`).
+- **Rewrite now** on a draft rewrites it from your comment straight away. **Request changes** waits for the timer.
+- Claude reads images directly. For videos the site saves a still frame and Claude reads that.
+
 ## How it flows
 `uploads` (queued) → Claude writes `drafts` (review) → you approve, or comment to get `changes` → Claude posts and marks it `posted`.
 `adtests`: you request one → Claude writes versions A and B (review) → you approve → Claude creates the campaign paused, checks it, then launches it.

@@ -7,6 +7,7 @@ const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const bname = id => BRANDS.find(b => b.id === id)?.name || id;
 const when = t => t ? new Date(t).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "";
+const uid = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
 const safeUrl = u => /^https:\/\//.test(u || "") ? u : "";
 const isVid = a => /^video\//.test(a?.contentType || "");
 const media = a => isVid(a)
@@ -88,53 +89,105 @@ function renderSheet() {
 $("#upBrand").addEventListener("change", renderStd);
 function renderStd() { const c = S.brands[$("#upBrand").value] || {}; $("#stdPreview").textContent = c.standard_prompt || "No standard prompt yet. Set one under Brand setup."; }
 
+// Grab a still frame from a video so Claude can see what's in it (Claude reads images, not video).
+function posterFrame(file) {
+  return new Promise(resolve => {
+    const v = document.createElement("video"), url = URL.createObjectURL(file);
+    const done = b => { clearTimeout(t); URL.revokeObjectURL(url); resolve(b); };
+    const t = setTimeout(() => done(null), 8000);
+    v.muted = true; v.playsInline = true; v.preload = "auto"; v.src = url;
+    v.onloadedmetadata = () => { v.currentTime = Math.min(1, (v.duration || 2) / 2); };
+    v.onseeked = () => {
+      try {
+        const w = Math.min(1080, v.videoWidth || 1080), h = Math.round(w * (v.videoHeight || 1920) / (v.videoWidth || 1080));
+        const c = document.createElement("canvas"); c.width = w; c.height = h;
+        c.getContext("2d").drawImage(v, 0, 0, w, h);
+        c.toBlob(b => done(b), "image/jpeg", 0.85);
+      } catch { done(null); }
+    };
+    v.onerror = () => done(null);
+  });
+}
+async function invokeGenerate(body) {
+  const { data, error } = await sb.functions.invoke("generate", { body });
+  if (error) {
+    let msg = error.message;
+    try { const j = await error.context?.json?.(); if (j?.error) msg = j.error; } catch { }
+    throw new Error(msg);
+  }
+  return data;
+}
 $("#upForm").addEventListener("submit", async e => {
   e.preventDefault();
   if (!pending.length) return toast("Add at least one photo or video");
-  const btn = $("#upBtn"), st = $("#upStatus"); btn.disabled = true;
+  const now = e.submitter?.value === "now";
+  const btns = [$("#upBtn"), $("#genBtn")], st = $("#upStatus"); btns.forEach(b => b.disabled = true);
   const b = $("#upBrand").value, out = [];
   try {
     for (let i = 0; i < pending.length; i++) {
       const f = pending[i].f; st.textContent = `Uploading ${i + 1} of ${pending.length}…`;
       const ext = (f.name.split(".").pop() || "bin").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 5) || "bin";
-      const path = `${b}/${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}.${ext}`;
+      const path = `${b}/${new Date().toISOString().slice(0, 10)}/${uid()}.${ext}`;
       const { error } = await sb.storage.from("media").upload(path, f, { contentType: f.type, upsert: false });
       if (error) throw error;
-      out.push({ path, url: sb.storage.from("media").getPublicUrl(path).data.publicUrl, contentType: f.type, name: f.name, size: f.size });
+      const asset = { path, url: sb.storage.from("media").getPublicUrl(path).data.publicUrl, contentType: f.type, name: f.name, size: f.size };
+      if (f.type.startsWith("video/")) {
+        const frame = await posterFrame(f);
+        if (frame) {
+          const pPath = path.replace(/\.[^.]+$/, "") + "-poster.jpg";
+          const { error: pe } = await sb.storage.from("media").upload(pPath, frame, { contentType: "image/jpeg" });
+          if (!pe) { asset.posterPath = pPath; asset.poster = sb.storage.from("media").getPublicUrl(pPath).data.publicUrl; }
+        }
+      }
+      out.push(asset);
     }
-    const { error } = await sb.from("uploads").insert({ brand: b, prompt: $("#upPrompt").value.trim(), format: $("#upGoal").value, assets: out, created_by: me });
+    const { data: row, error } = await sb.from("uploads").insert({ brand: b, prompt: $("#upPrompt").value.trim(), format: $("#upGoal").value, assets: out, created_by: me }).select("id").single();
     if (error) throw error;
-    pending.forEach(p => URL.revokeObjectURL(p.url)); pending = []; renderSheet(); $("#upPrompt").value = ""; st.textContent = "";
-    toast("Queued. Claude picks it up on the next run.");
+    pending.forEach(p => URL.revokeObjectURL(p.url)); pending = []; renderSheet(); $("#upPrompt").value = "";
+    if (!now) { st.textContent = ""; toast("Queued. Claude drafts it within 30 minutes."); }
+    else {
+      st.textContent = "Claude is writing your draft… this usually takes under a minute.";
+      try {
+        await invokeGenerate({ mode: "draft", upload_id: row.id });
+        st.textContent = ""; revStatus = "review"; await loadTable("drafts"); await loadTable("uploads"); renderAll(true);
+        location.hash = "#review"; toast("Draft ready to review.");
+      } catch (err) {
+        st.textContent = "Couldn't generate now: " + err.message + " It's saved in the queue and will be retried automatically.";
+      }
+    }
   } catch (err) {
     st.textContent = "Upload failed: " + (err?.message || "try again");
-    if (out.length) sb.storage.from("media").remove(out.map(a => a.path)); // don't leave orphans behind
+    const paths = out.flatMap(a => [a.path, a.posterPath].filter(Boolean));
+    if (paths.length) sb.storage.from("media").remove(paths); // don't leave orphans behind
   }
-  btn.disabled = false;
+  btns.forEach(x => x.disabled = false);
 });
 function renderUploads() {
   const l = S.uploads.filter(inBrand).slice(0, 12);
   $("#upList").innerHTML = l.length ? l.map(u => {
     const a = (u.assets || [])[0], n = (u.assets || []).length;
-    return `<div class="item">${a && !isVid(a) ? `<img class="thumb" src="${esc(safeUrl(a.url))}" alt="">` : `<div class="thumb"></div>`}<div><strong>${esc(bname(u.brand))}</strong> · ${n} file${n === 1 ? "" : "s"}<div class="note">${esc((u.prompt || "No brief").slice(0, 90))}</div></div><span class="tag ${esc(u.status)}">${u.status === "queued" ? "In queue" : "Drafted"}</span></div>`;
+    return `<div class="item">${a && !isVid(a) ? `<img class="thumb" src="${esc(safeUrl(a.url))}" alt="">` : `<div class="thumb"></div>`}<div><strong>${esc(bname(u.brand))}</strong> · ${n} file${n === 1 ? "" : "s"}<div class="note">${esc((u.prompt || "No brief").slice(0, 90))}</div></div>${u.last_error && u.status === "queued" ? `<div class="err">Last try failed: ${esc(u.last_error)}</div>` : ""}</div><span class="tag ${esc(u.status)}">${{ queued: "In queue", generating: "Writing…", drafted: "Drafted" }[u.status] || esc(u.status)}</span></div>`;
   }).join("") : `<p class="note">No batches yet.</p>`;
 }
 
 /* ---------- review ---------- */
+const inTab = (d, k) => d.status === k || (k === "changes" && d.status === "rewriting");
 const RS = [["review", "To review"], ["changes", "Changes requested"], ["approved", "Approved"], ["posted", "Posted"], ["rejected", "Rejected"]];
 function renderDrafts() {
   const mine = S.drafts.filter(inBrand);
-  $("#revFilters").innerHTML = RS.map(([k, n]) => `<button class="chip" data-rs="${k}" aria-pressed="${revStatus === k}">${n} (${mine.filter(d => d.status === k).length})</button>`).join("");
-  const l = mine.filter(d => d.status === revStatus);
+  $("#revFilters").innerHTML = RS.map(([k, n]) => `<button class="chip" data-rs="${k}" aria-pressed="${revStatus === k}">${n} (${mine.filter(d => inTab(d, k)).length})</button>`).join("");
+  const l = mine.filter(d => inTab(d, revStatus));
   $("#drafts").innerHTML = l.length ? l.map(draftCard).join("") : `<p class="note">Nothing here. ${revStatus === "review" ? "New drafts appear after the scheduled run." : ""}</p>`;
   const n = S.drafts.filter(d => d.status === "review").length; $("#nReview").hidden = !n; $("#nReview").textContent = n;
 }
 const thread = cs => (cs || []).length ? `<div class="thread">${cs.map(c => `<div><div class="who">${esc(c.by)} · ${esc(when(c.at))}</div>${esc(c.text)}</div>`).join("")}</div>` : "";
 function draftCard(d) {
-  const p = d.platforms || {}, ro = d.status === "posted";
+  const p = d.platforms || {}, ro = d.status === "posted" || d.status === "rewriting";
   return `<article class="draft ${esc(d.status)}" data-id="${esc(d.id)}">
   <div><div class="strip">${(d.assets || []).map(media).join("") || "<div></div>"}</div>
     <div class="facts" style="margin-top:10px"><span>${esc(bname(d.brand))}</span><span>${esc(d.format || "post")}</span><span>Revision ${esc(d.revision || 1)}</span><span>${esc(when(d.updated_at))}</span></div>
+    ${d.status === "rewriting" ? `<p><span class="tag rewriting">Claude is rewriting this…</span></p>` : ""}
+    ${d.last_error && d.status === "changes" ? `<p class="err">Last rewrite failed: ${esc(d.last_error)}</p>` : ""}
     ${d.post_result ? `<p class="note">${esc(d.post_result)}</p>` : ""}</div>
   <div><h3>${esc(d.title || "Untitled draft")}</h3>
     <label>Instagram caption</label><textarea data-f="ig_caption" rows="6" ${ro ? "readonly" : ""}>${esc(d.ig_caption)}</textarea>
@@ -143,7 +196,7 @@ function draftCard(d) {
     <label>Post at (blank = next run after approval)</label><input type="datetime-local" data-f="scheduled_for" value="${esc(toLocalInput(d.scheduled_for))}" ${ro ? "readonly" : ""}>
     ${thread(d.comments)}
     ${ro ? "" : `<label>Comment for Claude</label><textarea data-c rows="2" placeholder="e.g. Shorter hook, mention the restock date, lose the third hashtag."></textarea>
-    <div class="row" style="margin-top:10px"><button class="btn ok" data-act="approved">Approve</button><button class="btn" data-act="changes">Request changes</button><button class="btn" data-act="save">Save edits</button><button class="btn" data-act="rejected">Reject</button></div>`}
+    <div class="row" style="margin-top:10px"><button class="btn ok" data-act="approved">Approve</button><button class="btn" data-act="rewrite">Rewrite now</button><button class="btn" data-act="changes">Request changes</button><button class="btn" data-act="save">Save edits</button><button class="btn" data-act="rejected">Reject</button></div>`}
   </div></article>`;
 }
 $("#revFilters").addEventListener("click", e => { const b = e.target.closest("[data-rs]"); if (b) { revStatus = b.dataset.rs; renderDrafts(); } });
@@ -151,7 +204,7 @@ $("#drafts").addEventListener("click", async e => {
   const b = e.target.closest("[data-act]"); if (!b) return;
   const card = b.closest(".draft"), d = S.drafts.find(x => x.id === card.dataset.id); if (!d) return;
   const c = card.querySelector("[data-c]").value.trim(), act = b.dataset.act;
-  if (act === "changes" && !c) return toast("Write what to change first");
+  if ((act === "changes" || act === "rewrite") && !c) return toast("Write what to change first");
   const now = new Date().toISOString();
   const upd = {
     ig_caption: card.querySelector("[data-f=ig_caption]").value,
@@ -161,12 +214,17 @@ $("#drafts").addEventListener("click", async e => {
     updated_at: now
   };
   if (c) upd.comments = [...(d.comments || []), { by: me, text: c, at: now }];
-  if (act !== "save") upd.status = act;
+  if (act !== "save") upd.status = act === "rewrite" ? "changes" : act;
   if (act === "approved") upd.approved_at = now;
   b.disabled = true;
   const { error } = await sb.from("drafts").update(upd).eq("id", d.id);
   if (error) { toast("Couldn't save: " + error.message); b.disabled = false; return; }
-  toast({ approved: "Approved. It posts on the next run.", changes: "Sent back to Claude.", rejected: "Rejected.", save: "Saved." }[act]);
+  if (act === "rewrite") {
+    toast("Claude is rewriting it…");
+    await loadTable("drafts"); renderDrafts();
+    try { await invokeGenerate({ mode: "revise", draft_id: d.id }); revStatus = "review"; toast("Rewritten. Check the new version."); }
+    catch (err) { toast("Couldn't rewrite now: " + err.message); }
+  } else toast({ approved: "Approved. It posts on the next run.", changes: "Sent back to Claude. It's rewritten within 30 minutes.", rejected: "Rejected.", save: "Saved." }[act]);
   await loadTable("drafts"); renderDrafts(); renderAds();
 });
 
