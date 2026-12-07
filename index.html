@@ -36,7 +36,7 @@ nav a b{background:var(--red);color:#fff;border-radius:99px;font-size:12px;paddi
 .sheet::before{top:8px}.sheet::after{bottom:8px}
 .sheet.drag{box-shadow:0 0 0 3px var(--red)}
 .frame{aspect-ratio:4/5;background:#2a2a2a;border-radius:3px;overflow:hidden;position:relative}
-.frame img,.frame video{width:100%;height:100%;object-fit:cover;display:block}
+.frame img,.frame video{width:100%;height:100%;object-fit:contain;display:block}
 .frame button{position:absolute;top:6px;right:6px;width:32px;height:32px;border-radius:50%;border:0;background:#000b;color:#fff;font-size:18px;cursor:pointer}
 .frame span{position:absolute;left:6px;bottom:6px;background:#000b;color:#fff;font-size:12px;padding:1px 6px;border-radius:3px}
 .empty{grid-column:1/-1;color:#cfcfc9;text-align:center;align-self:center;padding:46px 10px}
@@ -64,13 +64,15 @@ textarea{resize:vertical}
 .draft.approved{box-shadow:inset 0 0 0 3px var(--ok)}
 @media(max-width:860px){.draft{grid-template-columns:minmax(0,1fr)}}
 .strip{display:flex;gap:8px;overflow-x:auto;scroll-snap-type:x mandatory;background:var(--film);padding:10px;border-radius:6px}
-.strip>*{flex:0 0 78%;max-width:320px;scroll-snap-align:start;aspect-ratio:4/5;object-fit:cover;border-radius:3px;background:#222}
+/* show each photo/video whole, at its own shape (landscape, portrait or square) */
+.strip{align-items:center}
+.strip>*{flex:0 0 auto;height:min(360px,62vw);width:auto;max-width:100%;scroll-snap-align:start;object-fit:contain;border-radius:3px;background:#222}
 .cap{white-space:pre-wrap}
 .thread{border-left:3px solid var(--red);padding-left:12px;margin:12px 0;display:grid;gap:8px;font-size:15px}
 .thread .who{font-size:12px;color:var(--mute)}
 .variants{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin:14px 0}
 .var{background:var(--card);border-radius:6px;padding:14px}
-.var img,.var video{width:100%;aspect-ratio:1;object-fit:cover;border-radius:4px;margin-bottom:8px;background:#222}
+.var img,.var video{width:100%;aspect-ratio:1;object-fit:contain;border-radius:4px;margin-bottom:8px;background:#222}
 .var b{font:800 28px Archivo;color:var(--red)}
 .facts{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--mute)}
 .facts span{white-space:nowrap}
