@@ -3,7 +3,7 @@
 // so drafting uses your Claude plan. No API key.
 //
 //   node studio-worker.mjs login   sign in once (reads STUDIO_EMAIL / STUDIO_PASSWORD)
-//   node studio-worker.mjs run     keep running: "now" jobs within ~10 s, the queue every 30 min
+//   node studio-worker.mjs run     keep running: anything waiting is picked up within ~10 s
 //   node studio-worker.mjs once    process everything waiting, then exit
 //
 // It signs in as you, so the database's allow-list rules apply to it like to the site.
@@ -22,7 +22,7 @@ const CLAUDE_MODEL = process.env.STUDIO_CLAUDE_MODEL || ""; // empty = Claude Co
 const WORKER_ID = "mac";
 
 const POLL_MS = 10_000;               // check for "Generate now" / "Rewrite now"
-const QUEUE_EVERY_MS = 30 * 60_000;   // work through the whole queue
+const RETRY_AFTER_MIN = 30;           // after a failure, wait this long before trying that item again
 const HEARTBEAT_MS = 60_000;
 const STALE_CLAIM_MIN = 15;           // a claim older than this is assumed crashed and retried
 const CLAUDE_TIMEOUT_MS = 6 * 60_000;
@@ -203,8 +203,8 @@ async function draftUpload(id) {
     log(`  drafted upload ${u.id} -> draft ${draft.id}`);
   } catch (e) {
     log(`  upload ${u.id} failed: ${errText(e)}`);
-    // back to the queue; priority "queue" so a failing item doesn't retry every 10 seconds
-    await sb.from("uploads").update({ status: "queued", priority: "queue", claimed_at: null, last_error: errText(e) }).eq("id", u.id);
+    // back to the queue; claimed_at marks when it failed, so it's retried after RETRY_AFTER_MIN, not every 10 s
+    await sb.from("uploads").update({ status: "queued", priority: "queue", claimed_at: new Date().toISOString(), last_error: errText(e) }).eq("id", u.id);
   }
 }
 
@@ -238,33 +238,44 @@ async function reviseDraft(id) {
     log(`  rewrote draft ${d.id}`);
   } catch (e) {
     log(`  draft ${d.id} failed: ${errText(e)}`);
-    await sb.from("drafts").update({ status: "changes", priority: "queue", claimed_at: null, last_error: errText(e) }).eq("id", d.id);
+    await sb.from("drafts").update({ status: "changes", priority: "queue", claimed_at: new Date().toISOString(), last_error: errText(e) }).eq("id", d.id);
   }
 }
 
 // ---------- finding work ----------
-async function findWork(onlyNow) {
-  const stale = staleBefore();
-  let up = sb.from("uploads").select("id").or(`status.eq.queued,and(status.eq.generating,claimed_at.lt.${stale})`).order("created_at").limit(20);
-  let dr = sb.from("drafts").select("id").or(`status.eq.changes,and(status.eq.rewriting,claimed_at.lt.${stale})`).order("updated_at").limit(20);
-  if (onlyNow) { up = up.eq("priority", "now"); dr = dr.eq("priority", "now"); }
-  const [u, d] = await Promise.all([up, dr]);
+// Everything waiting, "Generate now" / "Rewrite now" first. Items that failed recently are skipped
+// until RETRY_AFTER_MIN has passed (or you press Rewrite now again, which clears the error).
+async function findWork() {
+  const stale = staleBefore(), retryBefore = Date.now() - RETRY_AFTER_MIN * 60_000;
+  const [u, d] = await Promise.all([
+    sb.from("uploads").select("id,priority,last_error,claimed_at").or(`status.eq.queued,and(status.eq.generating,claimed_at.lt.${stale})`).order("created_at").limit(50),
+    sb.from("drafts").select("id,priority,last_error,claimed_at").or(`status.eq.changes,and(status.eq.rewriting,claimed_at.lt.${stale})`).order("updated_at").limit(50),
+  ]);
   if (u.error) throw u.error;
   if (d.error) throw d.error;
-  return { uploads: u.data.map((r) => r.id), drafts: d.data.map((r) => r.id) };
+  const ready = (r) => !r.last_error || !r.claimed_at || new Date(r.claimed_at).getTime() < retryBefore;
+  const pick = (rows) => rows.filter(ready).sort((a, b) => (a.priority === "now" ? 0 : 1) - (b.priority === "now" ? 0 : 1)).map((r) => r.id);
+  return { uploads: pick(u.data), drafts: pick(d.data) };
 }
 
 let busy = false;
-async function processWaiting(onlyNow) {
+async function processWaiting() {
   if (busy) return;
   busy = true;
   let did = false;
   try {
-    const w = await findWork(onlyNow);
-    did = w.uploads.length + w.drafts.length > 0;
-    if (w.uploads.length + w.drafts.length) log(`${onlyNow ? "now" : "queue"}: ${w.uploads.length} upload(s), ${w.drafts.length} rewrite(s)`);
-    for (const id of w.drafts) await reviseDraft(id);   // rewrites first: you're waiting on those
-    for (const id of w.uploads) await draftUpload(id);
+    // One item at a time, looking again after each, so a "Generate now" jumps ahead of a backlog.
+    const tried = new Set();
+    for (;;) {
+      const w = await findWork();
+      const draftId = w.drafts.find((id) => !tried.has(id));      // rewrites first: you're waiting on those
+      const uploadId = draftId ? null : w.uploads.find((id) => !tried.has(id));
+      if (!draftId && !uploadId) break;
+      if (!did) log(`${w.uploads.length} upload(s), ${w.drafts.length} rewrite(s) waiting`);
+      did = true;
+      tried.add(draftId || uploadId);
+      if (draftId) await reviseDraft(draftId); else await draftUpload(uploadId);
+    }
   } catch (e) { log("couldn't check for work:", errText(e)); }
   finally { busy = false; if (did) await heartbeat("Idle"); }
 }
@@ -297,17 +308,16 @@ if (cmd === "login") {
   process.exit(0);
 } else if (cmd === "once") {
   await requireSession();
-  await processWaiting(false);
+  await processWaiting();
   process.exit(0);
 } else if (cmd === "run") {
   const s = await requireSession();
   log(`Content Studio worker started as ${s.user.email}`);
   await heartbeat("Idle");
-  await processWaiting(false);
-  let lastQueue = Date.now(), lastBeat = Date.now();
+  await processWaiting();
+  let lastBeat = Date.now();
   setInterval(async () => {
-    if (Date.now() - lastQueue >= QUEUE_EVERY_MS) { lastQueue = Date.now(); await processWaiting(false); }
-    else await processWaiting(true);
+    await processWaiting();
     if (!busy && Date.now() - lastBeat >= HEARTBEAT_MS) { lastBeat = Date.now(); await heartbeat("Idle"); }
   }, POLL_MS);
 } else {

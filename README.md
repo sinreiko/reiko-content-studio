@@ -50,7 +50,8 @@ The installer:
 The header of the site shows **Mac online** or **Mac offline**.
 
 - **Generate now** and **Rewrite now** are picked up within about 10 seconds. A draft usually takes about a minute.
-- **Send to the queue** and **Request changes** are done on the Mac's 30-minute run.
+- While the Mac is online, **everything** is drafted straight away: uploads (**Generate now** or **Upload, don't wait**) and comments (**Rewrite now** or **Request changes**). "Now" items go first.
+- If a draft fails, the error shows on the site and the Mac tries that item again after 30 minutes. Rewrite now retries straight away.
 - While the Mac is off or asleep, nothing is lost: items wait and are drafted when it's back.
 - Claude Code looks at the photos. For videos, the site saves a still frame and Claude looks at that.
 

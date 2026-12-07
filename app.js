@@ -148,7 +148,7 @@ $("#upForm").addEventListener("submit", async e => {
     if (error) throw error;
     pending.forEach(p => URL.revokeObjectURL(p.url)); pending = []; renderSheet(); $("#upPrompt").value = "";
     await loadTable("uploads"); renderUploads();
-    if (!now) { st.textContent = ""; toast(macOnline() ? "Queued. Your Mac drafts it at its next run (every 30 min)." : "Queued. It's drafted once your Mac is on."); }
+    if (!now) { st.textContent = ""; toast(macOnline() ? "Uploaded. Your Mac is drafting it now; it'll appear under Review." : "Uploaded. It's drafted as soon as your Mac is on."); }
     else if (!macOnline()) st.textContent = "Saved. Your Mac is offline, so it'll be drafted as soon as your Mac is on and awake.";
     else {
       st.textContent = "Your Mac is writing the draft with Claude Code… usually about a minute.";
@@ -168,7 +168,7 @@ function renderUploads() {
   const l = S.uploads.filter(inBrand).slice(0, 12);
   $("#upList").innerHTML = l.length ? l.map(u => {
     const a = (u.assets || [])[0], n = (u.assets || []).length;
-    return `<div class="item">${a && !isVid(a) ? `<img class="thumb" src="${esc(safeUrl(a.url))}" alt="">` : `<div class="thumb"></div>`}<div><strong>${esc(bname(u.brand))}</strong> · ${n} file${n === 1 ? "" : "s"}<div class="note">${esc((u.prompt || "No brief").slice(0, 90))}</div></div>${u.last_error && u.status === "queued" ? `<div class="err">Last try failed: ${esc(u.last_error)}</div>` : ""}</div><span class="tag ${esc(u.status)}">${{ queued: u.priority === "now" ? "Up next" : "In queue", generating: "Writing…", drafted: "Drafted" }[u.status] || esc(u.status)}</span></div>`;
+    return `<div class="item">${a && !isVid(a) ? `<img class="thumb" src="${esc(safeUrl(a.url))}" alt="">` : `<div class="thumb"></div>`}<div><strong>${esc(bname(u.brand))}</strong> · ${n} file${n === 1 ? "" : "s"}<div class="note">${esc((u.prompt || "No brief").slice(0, 90))}</div></div>${u.last_error && u.status === "queued" ? `<div class="err">Last try failed: ${esc(u.last_error)}</div>` : ""}</div><span class="tag ${esc(u.status)}">${{ queued: u.last_error ? "Retrying soon" : macOnline() ? "Up next" : "Waiting for Mac", generating: "Writing…", drafted: "Drafted" }[u.status] || esc(u.status)}</span></div>`;
   }).join("") : `<p class="note">No batches yet.</p>`;
 }
 
@@ -217,13 +217,13 @@ $("#drafts").addEventListener("click", async e => {
   };
   if (c) upd.comments = [...(d.comments || []), { by: me, text: c, at: now }];
   if (act !== "save") upd.status = act === "rewrite" ? "changes" : act;
-  if (act === "changes" || act === "rewrite") upd.priority = act === "rewrite" ? "now" : "queue";
+  if (act === "changes" || act === "rewrite") { upd.priority = act === "rewrite" ? "now" : "queue"; upd.last_error = null; upd.claimed_at = null; }
   if (act === "approved") upd.approved_at = now;
   b.disabled = true;
   const { error } = await sb.from("drafts").update(upd).eq("id", d.id);
   if (error) { toast("Couldn't save: " + error.message); b.disabled = false; return; }
   if (act === "rewrite") toast(macOnline() ? "Your Mac is rewriting it… usually about a minute." : "Saved. Your Mac is offline, so it's rewritten once your Mac is on.");
-  else if (act === "changes") toast(macOnline() ? "Sent back. Your Mac rewrites it at its next run (every 30 min)." : "Sent back. It's rewritten once your Mac is on.");
+  else if (act === "changes") toast(macOnline() ? "Sent back. Your Mac is rewriting it now." : "Sent back. It's rewritten once your Mac is on.");
   else toast({ approved: "Approved. It posts on the next run.", rejected: "Rejected.", save: "Saved." }[act]);
   await loadTable("drafts"); renderDrafts(); renderAds();
 });
