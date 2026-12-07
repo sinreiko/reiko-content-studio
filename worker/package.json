@@ -2,8 +2,15 @@
   "name": "content-studio-worker",
   "private": true,
   "type": "module",
-  "description": "Runs on your Mac: drafts Content Studio posts with Claude Code (your Claude plan).",
-  "scripts": { "start": "node studio-worker.mjs run" },
-  "dependencies": { "@supabase/supabase-js": "2.45.4" },
-  "engines": { "node": ">=18" }
+  "description": "Runs on your Mac: drafts Content Studio posts with Claude Code (your Claude plan) and posts them to Instagram and TikTok.",
+  "scripts": {
+    "start": "node studio-worker.mjs run"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "2.45.4",
+    "sharp": "0.34.5"
+  },
+  "engines": {
+    "node": ">=18.17"
+  }
 }

@@ -5,11 +5,13 @@
 //   node studio-worker.mjs login   sign in once (reads STUDIO_EMAIL / STUDIO_PASSWORD)
 //   node studio-worker.mjs run     keep running: anything waiting is picked up within ~10 s
 //   node studio-worker.mjs once    process everything waiting, then exit
+//   node studio-worker.mjs connect-instagram | connect-tiktok [brand] | connections
 //
 // It signs in as you, so the database's allow-list rules apply to it like to the site.
 // Your password is never stored: only the sign-in session, in ~/.content-studio/session.json (mode 600).
 
 import { createClient } from "@supabase/supabase-js";
+import { postDraft, summarize, connectInstagram, connectTiktok, connectionsSummary, loadSecrets } from "./post.mjs";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -242,6 +244,53 @@ async function reviseDraft(id) {
   }
 }
 
+// ---------- post an approved draft ----------
+async function postApproved(id) {
+  const { data: d, error } = await sb.from("drafts")
+    .update({ status: "posting", claimed_at: new Date().toISOString(), last_error: null })
+    .eq("id", id).eq("status", "approved").is("last_error", null)
+    .select("*").maybeSingle();
+  if (error) throw error;
+  if (!d) return;
+  await heartbeat(`Posting "${d.title || "a draft"}"`);
+  try {
+    const { data: brand, error: bErr } = await sb.from("brands").select("*").eq("id", d.brand).single();
+    if (bErr) throw bErr;
+    const { post_state, errors } = await postDraft(sb, d, brand, async (state) => {
+      await sb.from("drafts").update({ post_state: state, post_result: summarize(state) }).eq("id", d.id);
+    });
+    const ts = new Date().toISOString();
+    if (errors.length) {
+      // Not retried automatically: you check, then press "Try posting again" on the site.
+      await sb.from("drafts").update({ status: "approved", post_state, post_result: summarize(post_state) || null, last_error: errors.join(" ").slice(0, 900), claimed_at: null, updated_at: ts }).eq("id", d.id);
+      log(`  draft ${d.id} posting problem: ${errors.join(" | ")}`);
+    } else {
+      await sb.from("drafts").update({ status: "posted", post_state, post_result: summarize(post_state), posted_at: ts, claimed_at: null, updated_at: ts }).eq("id", d.id);
+      log(`  posted draft ${d.id}`);
+    }
+  } catch (e) {
+    log(`  draft ${d.id} posting failed: ${errText(e)}`);
+    await sb.from("drafts").update({ status: "approved", claimed_at: null, last_error: errText(e) }).eq("id", d.id);
+  }
+}
+
+// Approved drafts that are due, for brands set to post automatically. A post interrupted mid-way
+// (Mac shut down) is not retried blindly: it goes back to Approved with a note to check first.
+async function findPosts() {
+  const nowIso = new Date().toISOString();
+  await sb.from("drafts").update({ status: "approved", claimed_at: null, last_error: "Posting was interrupted (was the Mac shut down?). Check Instagram and TikTok, then press Try posting again." })
+    .eq("status", "posting").lt("claimed_at", staleBefore());
+  const [{ data: brands, error: bErr }, { data: rows, error }] = await Promise.all([
+    sb.from("brands").select("id,mode"),
+    sb.from("drafts").select("id,brand,scheduled_for").eq("status", "approved").is("last_error", null)
+      .or(`scheduled_for.is.null,scheduled_for.lte.${nowIso}`).order("approved_at").limit(20),
+  ]);
+  if (bErr) throw bErr;
+  if (error) throw error;
+  const auto = new Set(brands.filter((b) => b.mode !== "manual").map((b) => b.id));
+  return rows.filter((r) => auto.has(r.brand)).map((r) => r.id);
+}
+
 // ---------- finding work ----------
 // Everything waiting, "Generate now" / "Rewrite now" first. Items that failed recently are skipped
 // until RETRY_AFTER_MIN has passed (or you press Rewrite now again, which clears the error).
@@ -255,7 +304,7 @@ async function findWork() {
   if (d.error) throw d.error;
   const ready = (r) => !r.last_error || !r.claimed_at || new Date(r.claimed_at).getTime() < retryBefore;
   const pick = (rows) => rows.filter(ready).sort((a, b) => (a.priority === "now" ? 0 : 1) - (b.priority === "now" ? 0 : 1)).map((r) => r.id);
-  return { uploads: pick(u.data), drafts: pick(d.data) };
+  return { uploads: pick(u.data), drafts: pick(d.data), posts: await findPosts() };
 }
 
 let busy = false;
@@ -268,20 +317,21 @@ async function processWaiting() {
     const tried = new Set();
     for (;;) {
       const w = await findWork();
-      const draftId = w.drafts.find((id) => !tried.has(id));      // rewrites first: you're waiting on those
-      const uploadId = draftId ? null : w.uploads.find((id) => !tried.has(id));
-      if (!draftId && !uploadId) break;
-      if (!did) log(`${w.uploads.length} upload(s), ${w.drafts.length} rewrite(s) waiting`);
+      const postId = w.posts.find((id) => !tried.has(id));       // posts first: they're due now
+      const draftId = postId ? null : w.drafts.find((id) => !tried.has(id)); // then rewrites: you're waiting on those
+      const uploadId = postId || draftId ? null : w.uploads.find((id) => !tried.has(id));
+      if (!postId && !draftId && !uploadId) break;
+      if (!did) log(`${w.posts.length} post(s), ${w.uploads.length} upload(s), ${w.drafts.length} rewrite(s) waiting`);
       did = true;
-      tried.add(draftId || uploadId);
-      if (draftId) await reviseDraft(draftId); else await draftUpload(uploadId);
+      tried.add(postId || draftId || uploadId);
+      if (postId) await postApproved(postId); else if (draftId) await reviseDraft(draftId); else await draftUpload(uploadId);
     }
   } catch (e) { log("couldn't check for work:", errText(e)); }
   finally { busy = false; if (did) await heartbeat("Idle"); }
 }
 
 async function heartbeat(detail) {
-  const { error } = await sb.from("worker_status").upsert({ id: WORKER_ID, host: os.hostname(), last_seen: new Date().toISOString(), detail });
+  const { error } = await sb.from("worker_status").upsert({ id: WORKER_ID, host: os.hostname(), last_seen: new Date().toISOString(), detail, connections: connectionsSummary() });
   if (error) log("heartbeat failed:", error.message);
 }
 
@@ -306,6 +356,17 @@ if (cmd === "login") {
   await heartbeat("Signed in");
   console.log(`Signed in as ${data.user.email}.`);
   process.exit(0);
+} else if (cmd === "connect-instagram" || cmd === "connect-tiktok") {
+  await requireSession();
+  try {
+    if (cmd === "connect-instagram") await connectInstagram(sb); else await connectTiktok(sb, process.argv[3]);
+    await heartbeat("Idle");
+    console.log("\nDone. The site's Brand setup tab shows the connection within a minute.");
+    process.exit(0);
+  } catch (e) { console.error("\n" + errText(e)); process.exit(1); }
+} else if (cmd === "connections") {
+  console.log(JSON.stringify(connectionsSummary(loadSecrets()), null, 2));
+  process.exit(0);
 } else if (cmd === "once") {
   await requireSession();
   await processWaiting();
@@ -321,6 +382,6 @@ if (cmd === "login") {
     if (!busy && Date.now() - lastBeat >= HEARTBEAT_MS) { lastBeat = Date.now(); await heartbeat("Idle"); }
   }, POLL_MS);
 } else {
-  console.error("Usage: node studio-worker.mjs [login|run|once]");
+  console.error("Usage: node studio-worker.mjs [login|run|once|connect-instagram|connect-tiktok [brand]|connections]");
   process.exit(1);
 }

@@ -173,7 +173,9 @@ function renderUploads() {
 }
 
 /* ---------- review ---------- */
-const inTab = (d, k) => d.status === k || (k === "changes" && d.status === "rewriting");
+const inTab = (d, k) => d.status === k || (k === "changes" && d.status === "rewriting") || (k === "approved" && d.status === "posting");
+// Post results are plain text from the Mac; turn the links in them into clickable links.
+const linkify = t => esc(t).replace(/https:\/\/[^\s<]+/g, u => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`).replace(/\n/g, "<br>");
 const RS = [["review", "To review"], ["changes", "Changes requested"], ["approved", "Approved"], ["posted", "Posted"], ["rejected", "Rejected"]];
 function renderDrafts() {
   const mine = S.drafts.filter(inBrand);
@@ -184,21 +186,25 @@ function renderDrafts() {
 }
 const thread = cs => (cs || []).length ? `<div class="thread">${cs.map(c => `<div><div class="who">${esc(c.by)} · ${esc(when(c.at))}</div>${esc(c.text)}</div>`).join("")}</div>` : "";
 function draftCard(d) {
-  const p = d.platforms || {}, ro = d.status === "posted" || d.status === "rewriting";
+  const p = d.platforms || {}, ro = ["posted", "rewriting", "posting"].includes(d.status);
+  const manual = (S.brands[d.brand] || {}).mode === "manual";
   return `<article class="draft ${esc(d.status)}" data-id="${esc(d.id)}">
   <div><div class="strip">${(d.assets || []).map(media).join("") || "<div></div>"}</div>
     <div class="facts" style="margin-top:10px"><span>${esc(bname(d.brand))}</span><span>${esc(d.format || "post")}</span><span>Revision ${esc(d.revision || 1)}</span><span>${esc(when(d.updated_at))}</span></div>
     ${d.status === "rewriting" ? `<p><span class="tag rewriting">Claude is rewriting this…</span></p>` : ""}
     ${d.last_error && d.status === "changes" ? `<p class="err">Last rewrite failed: ${esc(d.last_error)}</p>` : ""}
-    ${d.post_result ? `<p class="note">${esc(d.post_result)}</p>` : ""}</div>
+    ${d.status === "posting" ? `<p><span class="tag rewriting">Your Mac is posting this…</span></p>` : ""}
+    ${d.last_error && d.status === "approved" ? `<p class="err">Posting problem: ${esc(d.last_error)}</p>` : ""}
+    ${d.status === "approved" && !d.last_error ? `<p class="note">${manual ? "This brand is set to hold approved posts: post it yourself, then press Mark as posted." : d.scheduled_for && new Date(d.scheduled_for) > new Date() ? "Your Mac posts it on " + esc(new Date(d.scheduled_for).toLocaleString()) + "." : macOnline() ? "Your Mac is about to post it." : "Posts as soon as your Mac is on."}</p>` : ""}
+    ${d.post_result ? `<p class="note">${linkify(d.post_result)}</p>` : ""}</div>
   <div><h3>${esc(d.title || "Untitled draft")}</h3>
     <label>Instagram caption</label><textarea data-f="ig_caption" rows="6" ${ro ? "readonly" : ""}>${esc(d.ig_caption)}</textarea>
     <label>TikTok caption</label><textarea data-f="tiktok_caption" rows="4" ${ro ? "readonly" : ""}>${esc(d.tiktok_caption)}</textarea>
     <div class="row" style="margin-top:10px"><label class="row" style="margin:0"><input type="checkbox" data-p="instagram" ${p.instagram !== false ? "checked" : ""} ${ro ? "disabled" : ""} style="width:20px;min-height:20px"> Instagram</label><label class="row" style="margin:0"><input type="checkbox" data-p="tiktok" ${p.tiktok !== false ? "checked" : ""} ${ro ? "disabled" : ""} style="width:20px;min-height:20px"> TikTok</label></div>
-    <label>Post at (blank = next run after approval)</label><input type="datetime-local" data-f="scheduled_for" value="${esc(toLocalInput(d.scheduled_for))}" ${ro ? "readonly" : ""}>
+    <label>Post at (blank = as soon as it's approved)</label><input type="datetime-local" data-f="scheduled_for" value="${esc(toLocalInput(d.scheduled_for))}" ${ro ? "readonly" : ""}>
     ${thread(d.comments)}
     ${ro ? "" : `<label>Comment for Claude</label><textarea data-c rows="2" placeholder="e.g. Shorter hook, mention the restock date, lose the third hashtag."></textarea>
-    <div class="row" style="margin-top:10px"><button class="btn ok" data-act="approved">Approve</button><button class="btn" data-act="rewrite">Rewrite now</button><button class="btn" data-act="changes">Request changes</button><button class="btn" data-act="save">Save edits</button><button class="btn" data-act="rejected">Reject</button></div>`}
+    <div class="row" style="margin-top:10px">${d.status === "approved" ? `${d.last_error ? `<button class="btn ok" data-act="retrypost">Try posting again</button>` : ""}${manual || d.last_error ? `<button class="btn" data-act="posted">Mark as posted</button>` : ""}` : `<button class="btn ok" data-act="approved">Approve</button>`}<button class="btn" data-act="rewrite">Rewrite now</button><button class="btn" data-act="changes">Request changes</button><button class="btn" data-act="save">Save edits</button><button class="btn" data-act="rejected">Reject</button></div>`}
   </div></article>`;
 }
 $("#revFilters").addEventListener("click", e => { const b = e.target.closest("[data-rs]"); if (b) { revStatus = b.dataset.rs; renderDrafts(); } });
@@ -216,7 +222,9 @@ $("#drafts").addEventListener("click", async e => {
     updated_at: now
   };
   if (c) upd.comments = [...(d.comments || []), { by: me, text: c, at: now }];
-  if (act !== "save") upd.status = act === "rewrite" ? "changes" : act;
+  if (act !== "save") upd.status = act === "rewrite" ? "changes" : act === "retrypost" ? "approved" : act;
+  if (act === "approved" || act === "retrypost") { upd.last_error = null; upd.claimed_at = null; }
+  if (act === "posted") upd.posted_at = now;
   if (act === "changes" || act === "rewrite") { upd.priority = act === "rewrite" ? "now" : "queue"; upd.last_error = null; upd.claimed_at = null; }
   if (act === "approved") upd.approved_at = now;
   b.disabled = true;
@@ -224,7 +232,11 @@ $("#drafts").addEventListener("click", async e => {
   if (error) { toast("Couldn't save: " + error.message); b.disabled = false; return; }
   if (act === "rewrite") toast(macOnline() ? "Your Mac is rewriting it… usually about a minute." : "Saved. Your Mac is offline, so it's rewritten once your Mac is on.");
   else if (act === "changes") toast(macOnline() ? "Sent back. Your Mac is rewriting it now." : "Sent back. It's rewritten once your Mac is on.");
-  else toast({ approved: "Approved. It posts on the next run.", rejected: "Rejected.", save: "Saved." }[act]);
+  else if (act === "approved" || act === "retrypost") {
+    const manual = (S.brands[d.brand] || {}).mode === "manual", later = upd.scheduled_for && new Date(upd.scheduled_for) > new Date();
+    toast(manual ? "Approved. This brand holds posts for you to post by hand." : later ? "Approved. Your Mac posts it at the scheduled time." : macOnline() ? "Approved. Your Mac is posting it now." : "Approved. It posts as soon as your Mac is on.");
+  }
+  else toast({ posted: "Marked as posted.", rejected: "Rejected.", save: "Saved." }[act]);
   await loadTable("drafts"); renderDrafts(); renderAds();
 });
 
@@ -272,11 +284,19 @@ $("#adList").addEventListener("click", async e => {
 });
 
 /* ---------- setup ---------- */
-const FIELDS = [["standard_prompt", "Standard prompt", "textarea", 8, "Who we are, who we sell to, tone, what to always/never say, emoji use, CTA style, caption length…"], ["voice", "Voice in three words", "input", 0, "e.g. hyped, trustworthy, local"], ["hashtags", "Always-use hashtags", "input", 0, "#hypebaysg #sneakerssg"], ["ig_handle", "Instagram account", "input", 0, "@handle"], ["tiktok_handle", "TikTok account", "input", 0, "@handle"], ["mode", "After approval", "select", 0, ""]];
+const FIELDS = [["standard_prompt", "Standard prompt", "textarea", 8, "Who we are, who we sell to, tone, what to always/never say, emoji use, CTA style, caption length…"], ["voice", "Voice in three words", "input", 0, "e.g. hyped, trustworthy, local"], ["hashtags", "Always-use hashtags", "input", 0, "#hypebaysg #sneakerssg"], ["ig_handle", "Instagram account", "input", 0, "@handle"], ["tiktok_handle", "TikTok account", "input", 0, "@handle"], ["mode", "After approval", "select", 0, [["post", "Post automatically (from your Mac)"], ["manual", "Hold. I'll post by hand."]]], ["tiktok_mode", "TikTok posting", "select", 0, [["inbox", "Send to my TikTok inbox to finish in the app"], ["direct", "Post directly (after TikTok approves the app)"]]]];
+function connLine(id) {
+  const c = S.worker?.connections || {}, ig = c.instagram?.[id], tt = c.tiktok?.[id];
+  const how = "On your Mac, in Terminal: <code>cd ~/content-studio-worker && node studio-worker.mjs connect-";
+  return `<div class="note" style="margin-top:12px"><strong>Connected on your Mac</strong><br>
+    Instagram: ${ig ? esc(ig) : `not connected. ${how}instagram</code>`}<br>
+    TikTok: ${tt ? esc(tt) : `not connected. ${how}tiktok ${esc(id)}</code>`}</div>`;
+}
 function renderSetup() {
   $("#setupForms").innerHTML = BRANDS.map(b => {
     const c = S.brands[b.id] || {};
-    return `<form class="panel" style="--c:${b.c}" data-brand="${b.id}"><h3>${esc(b.name)}</h3>${FIELDS.map(([k, n, t, r, ph]) => `<label for="${b.id}-${k}">${n}</label>` + (t === "textarea" ? `<textarea id="${b.id}-${k}" name="${k}" rows="${r}" placeholder="${esc(ph)}">${esc(c[k])}</textarea>` : t === "select" ? `<select id="${b.id}-${k}" name="${k}"><option value="post" ${c.mode !== "manual" ? "selected" : ""}>Post automatically at the scheduled time</option><option value="manual" ${c.mode === "manual" ? "selected" : ""}>Hold. I'll post by hand.</option></select>` : `<input id="${b.id}-${k}" name="${k}" value="${esc(c[k])}" placeholder="${esc(ph)}">`)).join("")}
+    return `<form class="panel" style="--c:${b.c}" data-brand="${b.id}"><h3>${esc(b.name)}</h3>${FIELDS.map(([k, n, t, r, ph]) => `<label for="${b.id}-${k}">${n}</label>` + (t === "textarea" ? `<textarea id="${b.id}-${k}" name="${k}" rows="${r}" placeholder="${esc(ph)}">${esc(c[k])}</textarea>` : t === "select" ? `<select id="${b.id}-${k}" name="${k}">${ph.map(([v, n], i) => `<option value="${v}" ${(c[k] || ph[0][0]) === v ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>` : `<input id="${b.id}-${k}" name="${k}" value="${esc(c[k])}" placeholder="${esc(ph)}">`)).join("")}
+    ${connLine(b.id)}
     <div class="row" style="margin-top:14px"><button class="btn pri" type="submit">Save ${esc(b.name)}</button><span class="note">${c.updated_at ? "Saved " + esc(when(c.updated_at)) : "Not saved yet"}</span></div></form>`;
   }).join("");
 }

@@ -17,7 +17,7 @@ fail() { printf '\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
 if [ "${1:-}" = "uninstall" ]; then
   launchctl bootout "$DOMAIN" "$PLIST" 2>/dev/null || true
   rm -f "$PLIST"
-  rm -rf "$DIR" "$HOME/.content-studio"
+  rm -rf "$DIR" "$HOME/.content-studio"   # includes saved Instagram/TikTok tokens
   say "Removed the Content Studio worker."
   exit 0
 fi
@@ -27,8 +27,8 @@ fi
 # --- what it needs ---------------------------------------------------------
 NODE="$(command -v node || true)"
 [ -n "$NODE" ] || fail "Node.js isn't installed. Get the LTS version from https://nodejs.org, then run this again."
-NODE_MAJOR="$("$NODE" -p 'process.versions.node.split(".")[0]')"
-[ "$NODE_MAJOR" -ge 18 ] || fail "Node.js $NODE_MAJOR is too old. Install the LTS version from https://nodejs.org."
+"$NODE" -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>18||(a===18&&b>=17)?0:1)' \
+  || fail "Node.js $("$NODE" -v) is too old. Install the LTS version from https://nodejs.org."
 NPM="$(dirname "$NODE")/npm"; [ -x "$NPM" ] || NPM="$(command -v npm)"
 
 CLAUDE="$(command -v claude || true)"
@@ -43,6 +43,7 @@ say "Installing into $DIR"
 mkdir -p "$DIR" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 curl -fsSL "$REPO_RAW/studio-worker.mjs" -o "$DIR/studio-worker.mjs"
 curl -fsSL "$REPO_RAW/package.json"      -o "$DIR/package.json"
+curl -fsSL "$REPO_RAW/post.mjs"          -o "$DIR/post.mjs"
 (cd "$DIR" && "$NPM" install --omit=dev --no-audit --no-fund --loglevel=error)
 
 # --- sign in once (password is used once and not saved) ---------------------
@@ -87,4 +88,6 @@ say "Done. Your Mac now drafts Content Studio posts with Claude Code."
 echo "  - The site shows 'Mac online' within a minute."
 echo "  - It runs whenever you're logged in and the Mac is awake."
 echo "  - Log: $LOG   (open it with: open -a Console \"$LOG\")"
+echo "  - Connect Instagram: cd ~/content-studio-worker && node studio-worker.mjs connect-instagram"
+echo "  - Connect TikTok:    cd ~/content-studio-worker && node studio-worker.mjs connect-tiktok"
 echo "  - Remove: curl -fsSL $REPO_RAW/install.sh | bash -s uninstall"

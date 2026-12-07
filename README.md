@@ -4,7 +4,7 @@ Upload photos and videos for **HypebaySG** and **Dopamuse**, add a brief, and ap
 
 - **Front end:** a static site (`index.html`, `app.js`, `config.js`) served by GitHub Pages.
 - **Back end:** [Supabase](https://supabase.com) for the database, email sign-in and media storage.
-- **Drafting:** Claude Code on your Mac (see step 4), using your Claude plan. Posting to Instagram/TikTok is the next step.
+- **Drafting:** Claude Code on your Mac (see step 4), using your Claude plan. Posting to Instagram and TikTok also runs on your Mac (step 5).
 
 ## Setup (about 15 minutes)
 
@@ -63,8 +63,64 @@ It runs `claude -p` with only the file-reading tool turned on, in a temporary fo
 | Sign in again | `curl -fsSL https://raw.githubusercontent.com/sinreiko/reiko-content-studio/main/worker/install.sh \| RELOGIN=1 bash` |
 | Remove it | `curl -fsSL https://raw.githubusercontent.com/sinreiko/reiko-content-studio/main/worker/install.sh \| bash -s uninstall` |
 
+### 5. Posting to Instagram and TikTok (from your Mac)
+After you approve a draft, your Mac posts it at the **Post at** time, or straight away if that's blank. This only happens for brands set to **Post automatically** under Brand setup.
+
+- **Where keys are kept:** Instagram and TikTok keys stay on your Mac in `~/.content-studio/secrets.json`, readable by you only. The database only gets the account names, so Brand setup can show what's connected.
+- **If something fails:** the draft stays in **Approved** with the reason. Fix it, then press **Try posting again**.
+  - A platform that already worked isn't posted twice.
+  - Failed posts are never retried on their own, so nothing double-posts.
+
+#### Instagram (once per Meta business)
+1. Each brand's Instagram must be a **professional** account (Business or Creator) linked to that brand's **Facebook Page**.
+2. At developers.facebook.com, **Create app**:
+   - choose type **Business**;
+   - connect it to the business portfolio that owns the Pages.
+3. At business.facebook.com, go to **Settings → Users → System users** and **Add** an admin system user. Then **Assign assets**, with full control, for:
+   - the Facebook Page(s);
+   - the Instagram account(s);
+   - the app.
+4. Click **Generate token**:
+   - pick the app;
+   - set expiry to **Never**;
+   - tick `instagram_basic`, `instagram_content_publish`, `pages_show_list`, `pages_read_engagement` and `business_management`.
+5. On your Mac, run the command below and paste the token. It's hidden as you paste. It finds each brand's account by the Instagram handle saved in Brand setup.
+   ```bash
+   cd ~/content-studio-worker && node studio-worker.mjs connect-instagram
+   ```
+   If the two brands are in different business portfolios, do steps 2 to 5 once for each.
+
+Posting to your own accounts doesn't normally need Meta's App Review.
+
+The Mac turns photos into JPEGs, which is all Instagram accepts. Photos outside Instagram's allowed shapes (4:5 tall to 1.91:1 wide) get white borders added, so nothing is ever cropped. Videos are posted as Reels.
+
+#### TikTok (one app, then once per brand)
+1. At developers.tiktok.com, go to **Manage apps** and **Connect an app**, then add two products:
+   - **Login Kit**;
+   - **Content Posting API**. Turn on **Direct Post** too if you want it later.
+2. Under Login Kit, set the **Redirect URI** to `https://sinreiko.github.io/reiko-content-studio/tiktok-callback.html`.
+3. Scopes: `user.info.basic`, `video.upload`, `video.publish`.
+4. Until TikTok reviews the app, use **Sandbox**: add both brands' TikTok accounts as **target users**.
+5. On your Mac, connect each brand. It asks for the app's client key and secret the first time.
+   ```bash
+   cd ~/content-studio-worker && node studio-worker.mjs connect-tiktok hypebaysg
+   ```
+   - A browser opens. Log in to that brand's TikTok account and allow access.
+   - Copy the address shown on the page you land on, and paste it into Terminal.
+   - Repeat with `dopamuse`, logged in to Dopamuse's TikTok. Log out of the first account before you start.
+
+**TikTok posting** (in Brand setup) has two options:
+- **Send to my TikTok inbox** (default): works right away. You get a notification in TikTok, add the caption (it's on the draft card, ready to copy) and post.
+- **Post directly:** publishes with the caption. Until TikTok audits the app, those posts are private (Only me).
+
+**Photo posts on TikTok** are fetched by TikTok from the media bucket, so TikTok needs proof you own that address:
+1. In the TikTok app settings, go to **URL properties** and verify `https://msivnrvyowuewmcihvkr.supabase.co/storage/v1/object/public/media/`.
+2. Upload the file TikTok gives you to the root of the `media` bucket (Supabase → Storage).
+
+Videos don't need this.
+
 ## How it flows
-`uploads` (queued) → your Mac (Claude Code) writes `drafts` (review) → you approve, or comment to get `changes` → Claude posts and marks it `posted`.
+`uploads` (queued) → your Mac (Claude Code) writes `drafts` (review) → you approve, or comment to get `changes` → your Mac posts it (`posting`) and marks it `posted`.
 `adtests`: you request one → Claude writes versions A and B (review) → you approve → Claude creates the campaign paused, checks it, then launches it.
 
 ## Privacy note
