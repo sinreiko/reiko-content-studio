@@ -4,7 +4,7 @@ Upload photos and videos for **HypebaySG** and **Dopamuse**, add a brief, and ap
 
 - **Front end:** a static site (`index.html`, `app.js`, `config.js`) served by GitHub Pages.
 - **Back end:** [Supabase](https://supabase.com) for the database, email sign-in and media storage.
-- **Drafting and posting:** a scheduled Claude task reads and writes the same Supabase tables.
+- **Drafting:** Claude Code on your Mac (see step 4), using your Claude plan. Posting to Instagram/TikTok is the next step.
 
 ## Setup (about 15 minutes)
 
@@ -30,14 +30,40 @@ The task needs:
 
 Instagram downloads media straight from the public `media` bucket, so you don't need a separate media host.
 
-### 4. Claude drafting (Generate now + the queue)
-- The `generate` Edge Function (`supabase/functions/generate`) calls the Claude API. Set its secret in Supabase: **Edge Functions → Secrets → `ANTHROPIC_API_KEY`**. You get the key from console.anthropic.com. This is billed per use, separately from a Claude.ai subscription; expect roughly US$0.05–0.15 per draft.
-- **Generate now** drafts straight away. **Send to the queue** is picked up by a timer inside Supabase every 30 minutes (`supabase/002_generate.sql`).
-- **Rewrite now** on a draft rewrites it from your comment straight away. **Request changes** waits for the timer.
-- Claude reads images directly. For videos the site saves a still frame and Claude reads that.
+### 4. Drafting on your Mac (Claude Code)
+Drafts are written by **Claude Code on your Mac**, so they use your Claude plan. There's no API key and no separate bill.
+
+You need:
+- **Claude Code**, installed and signed in. Run `claude` once in Terminal and log in with your Claude account.
+- **Node.js 18 or newer** (the LTS version from nodejs.org).
+
+Then paste this into Terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sinreiko/reiko-content-studio/main/worker/install.sh | bash
+```
+
+The installer:
+- asks once for your studio email and password. The password isn't stored; only the sign-in session is kept, in `~/.content-studio/session.json`, readable by you only;
+- sets the worker up as a background service (a LaunchAgent). It starts when you log in and restarts if it stops.
+
+The header of the site shows **Mac online** or **Mac offline**.
+
+- **Generate now** and **Rewrite now** are picked up within about 10 seconds. A draft usually takes about a minute.
+- **Send to the queue** and **Request changes** are done on the Mac's 30-minute run.
+- While the Mac is off or asleep, nothing is lost: items wait and are drafted when it's back.
+- Claude Code looks at the photos. For videos, the site saves a still frame and Claude looks at that.
+
+It runs `claude -p` with only the file-reading tool turned on, in a temporary folder that holds just that batch's pictures.
+
+| To… | Do this |
+| --- | --- |
+| See the log | `open -a Console ~/Library/Logs/content-studio-worker.log` |
+| Sign in again | `curl -fsSL https://raw.githubusercontent.com/sinreiko/reiko-content-studio/main/worker/install.sh \| RELOGIN=1 bash` |
+| Remove it | `curl -fsSL https://raw.githubusercontent.com/sinreiko/reiko-content-studio/main/worker/install.sh \| bash -s uninstall` |
 
 ## How it flows
-`uploads` (queued) → Claude writes `drafts` (review) → you approve, or comment to get `changes` → Claude posts and marks it `posted`.
+`uploads` (queued) → your Mac (Claude Code) writes `drafts` (review) → you approve, or comment to get `changes` → Claude posts and marks it `posted`.
 `adtests`: you request one → Claude writes versions A and B (review) → you approve → Claude creates the campaign paused, checks it, then launches it.
 
 ## Privacy note

@@ -21,7 +21,10 @@ const lset = (k, v) => { try { localStorage.setItem(k, v); } catch { } };
 const banner = m => { $("#offline").textContent = m || ""; $("#offline").hidden = !m; };
 
 let brand = lget("cs-brand") || "all", revStatus = "review", adStatus = "review", me = "You", pending = [];
-const S = { brands: {}, uploads: [], drafts: [], ads: [] };
+const S = { brands: {}, uploads: [], drafts: [], ads: [], worker: null };
+// The Mac worker checks in every minute; treat it as offline after 3 minutes of silence.
+const macOnline = () => !!S.worker?.last_seen && Date.now() - new Date(S.worker.last_seen).getTime() < 180_000;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 if (!/^https:\/\/.+\.supabase\.co$/.test(SUPABASE_URL) || !SUPABASE_ANON_KEY || SUPABASE_ANON_KEY.startsWith("PASTE")) {
   banner("Setup needed: put your Supabase project URL and publishable (anon) key in config.js.");
@@ -34,7 +37,7 @@ const views = ["upload", "review", "ads", "setup"];
 let signedIn = false;
 function route() {
   $("#v-login").hidden = signedIn;
-  $("#tabs").hidden = !signedIn; $("#signOut").hidden = !signedIn; $("#brandChips").hidden = !signedIn;
+  $("#tabs").hidden = !signedIn; $("#signOut").hidden = !signedIn; $("#brandChips").hidden = !signedIn; $("#macStatus").hidden = !signedIn;
   const v = views.includes(location.hash.slice(1)) ? location.hash.slice(1) : "upload";
   views.forEach(n => { $("#v-" + n).hidden = !signedIn || n !== v; });
   document.querySelectorAll("#tabs a").forEach(a => a.getAttribute("href") === "#" + v ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
@@ -108,14 +111,14 @@ function posterFrame(file) {
     v.onerror = () => done(null);
   });
 }
-async function invokeGenerate(body) {
-  const { data, error } = await sb.functions.invoke("generate", { body });
-  if (error) {
-    let msg = error.message;
-    try { const j = await error.context?.json?.(); if (j?.error) msg = j.error; } catch { }
-    throw new Error(msg);
+// Poll one row until done(row) is true, or give up after ~7 minutes.
+async function waitFor(table, id, done) {
+  for (let t = 0; t < 140; t++) {
+    await sleep(3000);
+    const { data } = await sb.from(table).select("*").eq("id", id).maybeSingle();
+    if (data && done(data)) return data;
   }
-  return data;
+  return null;
 }
 $("#upForm").addEventListener("submit", async e => {
   e.preventDefault();
@@ -141,19 +144,18 @@ $("#upForm").addEventListener("submit", async e => {
       }
       out.push(asset);
     }
-    const { data: row, error } = await sb.from("uploads").insert({ brand: b, prompt: $("#upPrompt").value.trim(), format: $("#upGoal").value, assets: out, created_by: me }).select("id").single();
+    const { data: row, error } = await sb.from("uploads").insert({ brand: b, prompt: $("#upPrompt").value.trim(), format: $("#upGoal").value, assets: out, created_by: me, priority: now ? "now" : "queue" }).select("id").single();
     if (error) throw error;
     pending.forEach(p => URL.revokeObjectURL(p.url)); pending = []; renderSheet(); $("#upPrompt").value = "";
-    if (!now) { st.textContent = ""; toast("Queued. Claude drafts it within 30 minutes."); }
+    await loadTable("uploads"); renderUploads();
+    if (!now) { st.textContent = ""; toast(macOnline() ? "Queued. Your Mac drafts it at its next run (every 30 min)." : "Queued. It's drafted once your Mac is on."); }
+    else if (!macOnline()) st.textContent = "Saved. Your Mac is offline, so it'll be drafted as soon as your Mac is on and awake.";
     else {
-      st.textContent = "Claude is writing your draft… this usually takes under a minute.";
-      try {
-        await invokeGenerate({ mode: "draft", upload_id: row.id });
-        st.textContent = ""; revStatus = "review"; await loadTable("drafts"); await loadTable("uploads"); renderAll(true);
-        location.hash = "#review"; toast("Draft ready to review.");
-      } catch (err) {
-        st.textContent = "Couldn't generate now: " + err.message + " It's saved in the queue and will be retried automatically.";
-      }
+      st.textContent = "Your Mac is writing the draft with Claude Code… usually about a minute.";
+      const u = await waitFor("uploads", row.id, r => r.status === "drafted" || (r.status === "queued" && r.last_error));
+      if (u?.status === "drafted") { st.textContent = ""; revStatus = "review"; await loadTable("drafts"); renderAll(true); location.hash = "#review"; toast("Draft ready to review."); }
+      else if (u?.last_error) st.textContent = "Couldn't draft it: " + u.last_error + " It's back in the queue and will be retried.";
+      else st.textContent = "Still writing. It'll show up under Review when it's done.";
     }
   } catch (err) {
     st.textContent = "Upload failed: " + (err?.message || "try again");
@@ -166,7 +168,7 @@ function renderUploads() {
   const l = S.uploads.filter(inBrand).slice(0, 12);
   $("#upList").innerHTML = l.length ? l.map(u => {
     const a = (u.assets || [])[0], n = (u.assets || []).length;
-    return `<div class="item">${a && !isVid(a) ? `<img class="thumb" src="${esc(safeUrl(a.url))}" alt="">` : `<div class="thumb"></div>`}<div><strong>${esc(bname(u.brand))}</strong> · ${n} file${n === 1 ? "" : "s"}<div class="note">${esc((u.prompt || "No brief").slice(0, 90))}</div></div>${u.last_error && u.status === "queued" ? `<div class="err">Last try failed: ${esc(u.last_error)}</div>` : ""}</div><span class="tag ${esc(u.status)}">${{ queued: "In queue", generating: "Writing…", drafted: "Drafted" }[u.status] || esc(u.status)}</span></div>`;
+    return `<div class="item">${a && !isVid(a) ? `<img class="thumb" src="${esc(safeUrl(a.url))}" alt="">` : `<div class="thumb"></div>`}<div><strong>${esc(bname(u.brand))}</strong> · ${n} file${n === 1 ? "" : "s"}<div class="note">${esc((u.prompt || "No brief").slice(0, 90))}</div></div>${u.last_error && u.status === "queued" ? `<div class="err">Last try failed: ${esc(u.last_error)}</div>` : ""}</div><span class="tag ${esc(u.status)}">${{ queued: u.priority === "now" ? "Up next" : "In queue", generating: "Writing…", drafted: "Drafted" }[u.status] || esc(u.status)}</span></div>`;
   }).join("") : `<p class="note">No batches yet.</p>`;
 }
 
@@ -215,16 +217,14 @@ $("#drafts").addEventListener("click", async e => {
   };
   if (c) upd.comments = [...(d.comments || []), { by: me, text: c, at: now }];
   if (act !== "save") upd.status = act === "rewrite" ? "changes" : act;
+  if (act === "changes" || act === "rewrite") upd.priority = act === "rewrite" ? "now" : "queue";
   if (act === "approved") upd.approved_at = now;
   b.disabled = true;
   const { error } = await sb.from("drafts").update(upd).eq("id", d.id);
   if (error) { toast("Couldn't save: " + error.message); b.disabled = false; return; }
-  if (act === "rewrite") {
-    toast("Claude is rewriting it…");
-    await loadTable("drafts"); renderDrafts();
-    try { await invokeGenerate({ mode: "revise", draft_id: d.id }); revStatus = "review"; toast("Rewritten. Check the new version."); }
-    catch (err) { toast("Couldn't rewrite now: " + err.message); }
-  } else toast({ approved: "Approved. It posts on the next run.", changes: "Sent back to Claude. It's rewritten within 30 minutes.", rejected: "Rejected.", save: "Saved." }[act]);
+  if (act === "rewrite") toast(macOnline() ? "Your Mac is rewriting it… usually about a minute." : "Saved. Your Mac is offline, so it's rewritten once your Mac is on.");
+  else if (act === "changes") toast(macOnline() ? "Sent back. Your Mac rewrites it at its next run (every 30 min)." : "Sent back. It's rewritten once your Mac is on.");
+  else toast({ approved: "Approved. It posts on the next run.", rejected: "Rejected.", save: "Saved." }[act]);
   await loadTable("drafts"); renderDrafts(); renderAds();
 });
 
@@ -291,17 +291,25 @@ $("#setupForms").addEventListener("submit", async e => {
 
 /* ---------- data ---------- */
 const typingIn = sel => document.activeElement?.closest?.(sel);
-function renderAll(force) { renderChips(); renderStd(); renderUploads(); if (force || !typingIn("#drafts")) renderDrafts(); if (force || !typingIn("#adList,#adReq")) renderAds(); if (force || !typingIn("#setupForms")) renderSetup(); }
+function renderMac() {
+  const el = $("#macStatus"), on = macOnline(); el.hidden = !signedIn; el.classList.toggle("on", on);
+  el.querySelector("span").textContent = on ? (S.worker.detail && S.worker.detail !== "Idle" ? "Mac: " + S.worker.detail.toLowerCase() : "Mac online") : "Mac offline";
+  el.title = on ? "Claude Code on " + (S.worker.host || "your Mac") + " is drafting posts." : S.worker ? "Last seen " + new Date(S.worker.last_seen).toLocaleString() + ". Drafts wait in the queue until your Mac is on." : "The Mac worker isn't set up yet. See the README.";
+}
+setInterval(() => signedIn && renderMac(), 30_000);
+function renderAll(force) { renderMac(); renderChips(); renderStd(); renderUploads(); if (force || !typingIn("#drafts")) renderDrafts(); if (force || !typingIn("#adList,#adReq")) renderAds(); if (force || !typingIn("#setupForms")) renderSetup(); }
 const Q = {
   brands: () => sb.from("brands").select("*"),
   uploads: () => sb.from("uploads").select("*").order("created_at", { ascending: false }).limit(200),
   drafts: () => sb.from("drafts").select("*").order("updated_at", { ascending: false }).limit(300),
-  adtests: () => sb.from("adtests").select("*").order("updated_at", { ascending: false }).limit(200)
+  adtests: () => sb.from("adtests").select("*").order("updated_at", { ascending: false }).limit(200),
+  worker_status: () => sb.from("worker_status").select("*").eq("id", "mac").maybeSingle()
 };
 async function loadTable(t) {
   const { data, error } = await Q[t]();
   if (error) throw error;
   if (t === "brands") { S.brands = {}; data.forEach(r => S.brands[r.id] = r); }
+  else if (t === "worker_status") S.worker = data;
   else S[t === "adtests" ? "ads" : t] = data;
 }
 let liveTimer;
