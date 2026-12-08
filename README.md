@@ -55,6 +55,8 @@ The header of the site shows **Mac online** or **Mac offline**.
 - While the Mac is off or asleep, nothing is lost: items wait and are drafted when it's back.
 - Claude Code looks at the photos. For videos, the site saves a still frame and Claude looks at that.
 
+Every draft follows a **standard prompt for its format** (reel, carousel, single post or story), kept in `worker/formats.mjs`: hook, caption length, slide or frame order, hashtags and what to flag about shapes. Your brand's standard prompt and your brief win where they differ.
+
 It runs `claude -p` with only the file-reading tool turned on, in a temporary folder that holds just that batch's pictures.
 
 | To… | Do this |
