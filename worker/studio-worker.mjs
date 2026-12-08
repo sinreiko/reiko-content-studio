@@ -192,7 +192,7 @@ async function draftUpload(id) {
     const assets = u.assets || [];
     const out = await withTempDir(async (dir) => {
       const list = await fetchMedia(assets, dir);
-      return runClaude(`${formatGuide(u.format)}\n\n${brandBlock(brand)}\n\nOwner's brief for this batch:\n${u.prompt || "(no brief - work from the media)"}\n\nFormat chosen by the owner: ${u.format === "auto" ? "let Claude choose" : u.format}\n\nMedia (files are in the current folder):\n${list}\n\nWrite the post.`, dir);
+      return runClaude(`${formatGuide(u.format, brand)}\n\n${brandBlock(brand)}\n\nOwner's brief for this batch:\n${u.prompt || "(no brief - work from the media)"}\n\nFormat chosen by the owner: ${u.format === "auto" ? "let Claude choose" : u.format}\n\nMedia (files are in the current folder):\n${list}\n\nWrite the post.`, dir);
     });
     const ts = new Date().toISOString();
     const { data: draft, error: dErr } = await sb.from("drafts").insert({
@@ -230,7 +230,7 @@ async function reviseDraft(id) {
     const otherFormat = new RegExp(`\\b(${Object.entries({ reel: "reels?", carousel: "carousels?", single: "single", story: "stor(y|ies)" }).filter(([f]) => f !== d.format).map(([, w]) => w).join("|")})\\b`, "i").test(latest?.text || "");
     const out = await withTempDir(async (dir) => {
       const list = await fetchMedia(assets, dir);
-      return runClaude(`${formatGuide(otherFormat ? "auto" : d.format)}\n\n${brandBlock(brand)}\n\nRewrite this draft. Address the owner's latest comment fully, and keep anything earlier comments already settled.\n\nCurrent format: ${d.format}\nCurrent Instagram caption:\n${d.ig_caption}\n\nCurrent TikTok caption:\n${d.tiktok_caption}\n\nComment thread, oldest first:\n${thread}\n\nLatest comment from the owner: ${latest?.text || "(none)"}\n\nMedia, in the current order (files are in the current folder):\n${list}`, dir);
+      return runClaude(`${formatGuide(otherFormat ? "auto" : d.format, brand)}\n\n${brandBlock(brand)}\n\nRewrite this draft. Address the owner's latest comment fully, and keep anything earlier comments already settled.\n\nCurrent format: ${d.format}\nCurrent Instagram caption:\n${d.ig_caption}\n\nCurrent TikTok caption:\n${d.tiktok_caption}\n\nComment thread, oldest first:\n${thread}\n\nLatest comment from the owner: ${latest?.text || "(none)"}\n\nMedia, in the current order (files are in the current folder):\n${list}`, dir);
     });
     const ts = new Date().toISOString();
     const { error: uErr } = await sb.from("drafts").update({
