@@ -90,7 +90,12 @@ function renderSheet() {
   sheet.insertAdjacentHTML("beforeend", pending.map((p, i) => `<div class="frame">${/^video/.test(p.f.type) ? `<video src="${p.url}" muted playsinline></video><span>Video</span>` : `<img src="${p.url}" alt="">`}<button type="button" data-rm="${i}" aria-label="Remove">×</button></div>`).join(""));
 }
 $("#upBrand").addEventListener("change", renderStd);
-function renderStd() { const c = S.brands[$("#upBrand").value] || {}; $("#stdPreview").textContent = c.standard_prompt || "No standard prompt yet. Set one under Brand setup."; }
+$("#upGoal").addEventListener("change", renderStd);
+function renderStd() {
+  const c = S.brands[$("#upBrand").value] || {}, f = $("#upGoal").value;
+  $("#stdPreview").textContent = c.standard_prompt || "No standard prompt yet. Set one under Brand setup.";
+  $("#fmtPreview").textContent = f === "auto" ? "Claude picks the format, then follows that format's prompt from Brand setup." : (c[`prompt_${f}`] || "").trim() || "No prompt saved for this format yet, so the built-in one is used. See Brand setup.";
+}
 
 // Grab a still frame from a video so Claude can see what's in it (Claude reads images, not video).
 function posterFrame(file) {
@@ -284,7 +289,7 @@ $("#adList").addEventListener("click", async e => {
 });
 
 /* ---------- setup ---------- */
-const FIELDS = [["standard_prompt", "Standard prompt", "textarea", 8, "Who we are, who we sell to, tone, what to always/never say, emoji use, CTA style, caption length…"], ["voice", "Voice in three words", "input", 0, "e.g. hyped, trustworthy, local"], ["hashtags", "Always-use hashtags", "input", 0, "#hypebaysg #sneakerssg"], ["ig_handle", "Instagram account", "input", 0, "@handle"], ["tiktok_handle", "TikTok account", "input", 0, "@handle"], ["mode", "After approval", "select", 0, [["post", "Post automatically (from your Mac)"], ["manual", "Hold. I'll post by hand."]]], ["tiktok_mode", "TikTok posting", "select", 0, [["inbox", "Send to my TikTok inbox to finish in the app"], ["direct", "Post directly (after TikTok approves the app)"]]]];
+const FIELDS = [["standard_prompt", "Standard prompt", "textarea", 8, "Who we are, who we sell to, tone, what to always/never say, emoji use, CTA style, caption length…"], ...[["reel", "Reels"], ["carousel", "Carousel posts"], ["single", "Single posts"], ["story", "Stories"]].map(([f, n]) => [`prompt_${f}`, `Standard prompt for ${n.toLowerCase()}`, "textarea", 6, `Blank uses the built-in ${n.toLowerCase()} prompt.`]), ["voice", "Voice in three words", "input", 0, "e.g. hyped, trustworthy, local"], ["hashtags", "Always-use hashtags", "input", 0, "#hypebaysg #sneakerssg"], ["ig_handle", "Instagram account", "input", 0, "@handle"], ["tiktok_handle", "TikTok account", "input", 0, "@handle"], ["mode", "After approval", "select", 0, [["post", "Post automatically (from your Mac)"], ["manual", "Hold. I'll post by hand."]]], ["tiktok_mode", "TikTok posting", "select", 0, [["inbox", "Send to my TikTok inbox to finish in the app"], ["direct", "Post directly (after TikTok approves the app)"]]]];
 function connLine(id) {
   const c = S.worker?.connections || {}, ig = c.instagram?.[id], tt = c.tiktok?.[id];
   const how = "On your Mac, in Terminal: <code>cd ~/content-studio-worker && node studio-worker.mjs connect-";

@@ -44,6 +44,7 @@ mkdir -p "$DIR" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 curl -fsSL "$REPO_RAW/studio-worker.mjs" -o "$DIR/studio-worker.mjs"
 curl -fsSL "$REPO_RAW/package.json"      -o "$DIR/package.json"
 curl -fsSL "$REPO_RAW/post.mjs"          -o "$DIR/post.mjs"
+curl -fsSL "$REPO_RAW/formats.mjs"       -o "$DIR/formats.mjs"
 (cd "$DIR" && "$NPM" install --omit=dev --no-audit --no-fund --loglevel=error)
 
 # --- sign in once (password is used once and not saved) ---------------------

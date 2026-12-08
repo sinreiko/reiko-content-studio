@@ -11,6 +11,7 @@
 // Your password is never stored: only the sign-in session, in ~/.content-studio/session.json (mode 600).
 
 import { createClient } from "@supabase/supabase-js";
+import { formatGuide } from "./formats.mjs";
 import { postDraft, summarize, connectInstagram, connectTiktok, connectionsSummary, loadSecrets } from "./post.mjs";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -71,10 +72,10 @@ const OUTPUT_SCHEMA = {
 
 const SYSTEM = `You write organic social posts for small Singapore businesses. The owner uploads photos/videos with a brief; you write the Instagram caption and the TikTok caption, choose the post format, and order the media.
 
-Follow the brand's standard prompt first, then the owner's brief for this batch. When they conflict, the brief wins for this post only.
+Follow the format guide for the post's format, then the brand's standard prompt, then the owner's brief for this batch. Where they differ, the later one wins: the brand prompt beats the format guide (voice, caption length, hashtags, calls to action), and the brief beats both for this post only.
 
-Instagram caption: a hook in the first line (it shows before "more"), then a short body, then a clear call to action, then hashtags on their own line at the end, starting with the brand's always-use hashtags. Stay well under 2,200 characters. Use line breaks for readability.
-TikTok caption: punchier, under 150 characters before the hashtags, then 3 to 6 hashtags.
+Instagram caption: a hook in the first line (it shows before "more"), then a short body, then a call to action if the brand prompt or brief allows one, then hashtags on their own line at the end, starting with the brand's always-use hashtags. Instagram allows at most 5 hashtags, so never use more than 5 in total. Stay well under 2,200 characters. Use line breaks for readability.
+TikTok caption: punchier, under 150 characters before the hashtags, then 3 to 5 hashtags.
 
 Only state facts that the brief, the brand prompt or the media actually show: never invent prices, stock levels, sizes, dates, discounts, or claims about authenticity. If a detail the post needs is missing, write around it rather than guessing.
 Format: videos mean "reel" unless the brief says otherwise; several images mean "carousel"; one image means "single" unless the brief asks for a story. If the owner chose a format, use it.
@@ -191,7 +192,7 @@ async function draftUpload(id) {
     const assets = u.assets || [];
     const out = await withTempDir(async (dir) => {
       const list = await fetchMedia(assets, dir);
-      return runClaude(`${brandBlock(brand)}\n\nOwner's brief for this batch:\n${u.prompt || "(no brief - work from the media)"}\n\nFormat chosen by the owner: ${u.format === "auto" ? "let Claude choose" : u.format}\n\nMedia (files are in the current folder):\n${list}\n\nWrite the post.`, dir);
+      return runClaude(`${formatGuide(u.format, brand)}\n\n${brandBlock(brand)}\n\nOwner's brief for this batch:\n${u.prompt || "(no brief - work from the media)"}\n\nFormat chosen by the owner: ${u.format === "auto" ? "let Claude choose" : u.format}\n\nMedia (files are in the current folder):\n${list}\n\nWrite the post.`, dir);
     });
     const ts = new Date().toISOString();
     const { data: draft, error: dErr } = await sb.from("drafts").insert({
@@ -225,9 +226,11 @@ async function reviseDraft(id) {
     const assets = d.assets || [], comments = d.comments || [];
     const thread = comments.map((c) => `- ${c.by}: ${c.text}`).join("\n") || "(none)";
     const latest = [...comments].reverse().find((c) => c.by !== "Claude");
+    // If the owner asks for another format, give Claude every guide so it can switch.
+    const otherFormat = new RegExp(`\\b(${Object.entries({ reel: "reels?", carousel: "carousels?", single: "single", story: "stor(y|ies)" }).filter(([f]) => f !== d.format).map(([, w]) => w).join("|")})\\b`, "i").test(latest?.text || "");
     const out = await withTempDir(async (dir) => {
       const list = await fetchMedia(assets, dir);
-      return runClaude(`${brandBlock(brand)}\n\nRewrite this draft. Address the owner's latest comment fully, and keep anything earlier comments already settled.\n\nCurrent format: ${d.format}\nCurrent Instagram caption:\n${d.ig_caption}\n\nCurrent TikTok caption:\n${d.tiktok_caption}\n\nComment thread, oldest first:\n${thread}\n\nLatest comment from the owner: ${latest?.text || "(none)"}\n\nMedia, in the current order (files are in the current folder):\n${list}`, dir);
+      return runClaude(`${formatGuide(otherFormat ? "auto" : d.format, brand)}\n\n${brandBlock(brand)}\n\nRewrite this draft. Address the owner's latest comment fully, and keep anything earlier comments already settled.\n\nCurrent format: ${d.format}\nCurrent Instagram caption:\n${d.ig_caption}\n\nCurrent TikTok caption:\n${d.tiktok_caption}\n\nComment thread, oldest first:\n${thread}\n\nLatest comment from the owner: ${latest?.text || "(none)"}\n\nMedia, in the current order (files are in the current folder):\n${list}`, dir);
     });
     const ts = new Date().toISOString();
     const { error: uErr } = await sb.from("drafts").update({
