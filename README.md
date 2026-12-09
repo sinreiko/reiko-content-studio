@@ -4,7 +4,7 @@ Upload photos and videos for **HypebaySG** and **Dopamuse**, add a brief, and ap
 
 - **Front end:** a static site (`index.html`, `app.js`, `config.js`) served by GitHub Pages.
 - **Back end:** [Supabase](https://supabase.com) for the database, email sign-in and media storage.
-- **Drafting:** Claude Code on your Mac (see step 4), using your Claude plan. Posting to Instagram and TikTok also runs on your Mac (step 5).
+- **Drafting:** Claude Code on your Mac or Windows PC (see step 4), using your Claude plan. Posting to Instagram and TikTok also runs there (step 5). Both computers can be on at once.
 
 ## Setup (about 15 minutes)
 
@@ -47,7 +47,25 @@ The installer:
 - asks once for your studio email and password. The password isn't stored; only the sign-in session is kept, in `~/.content-studio/session.json`, readable by you only;
 - sets the worker up as a background service (a LaunchAgent). It starts when you log in and restarts if it stops.
 
-The header of the site shows **Mac online** or **Mac offline**.
+The header of the site shows **Mac online** or **Mac offline** (or **Windows online**, **Mac + Windows online**, see below).
+
+#### On a Windows PC too
+The same worker runs on Windows 10 or 11, so drafts keep coming while the Mac is off. You need Node.js 18 or newer and Claude Code (in PowerShell: `irm https://claude.ai/install.ps1 | iex`, then run `claude` once and log in). Then paste this into **PowerShell** (not as Administrator):
+
+```powershell
+irm https://raw.githubusercontent.com/sinreiko/reiko-content-studio/main/worker/install.ps1 | iex
+```
+
+It asks once for your studio email and password, then sets the worker up as a Scheduled Task (**Content Studio worker**) that starts when you sign in to Windows, runs hidden, and starts again within 5 minutes if it stops. Files go in `%USERPROFILE%\content-studio-worker`, the sign-in session in `%USERPROFILE%\.content-studio`.
+
+**Mac and Windows online at once.** Each computer shows in the site's header. Before a computer works on an upload, a rewrite or a post, it claims that item in the database, and only one claim can win, so the same draft is never written twice or posted twice. A computer only posts if Instagram or TikTok is connected on it: a PC you only set up for drafting never touches posts, and your Mac keeps posting. If you connect Instagram on the PC as well, whichever computer is on posts.
+
+| On Windows, to… | Do this in PowerShell |
+| --- | --- |
+| See the log | `notepad $env:LOCALAPPDATA\ContentStudio\worker.log` |
+| Sign in again | `$env:RELOGIN=1; irm https://raw.githubusercontent.com/sinreiko/reiko-content-studio/main/worker/install.ps1 \| iex` |
+| Connect Instagram for posting | `cd ~\content-studio-worker; node studio-worker.mjs connect-instagram` |
+| Remove it | `$env:UNINSTALL=1; irm https://raw.githubusercontent.com/sinreiko/reiko-content-studio/main/worker/install.ps1 \| iex` |
 
 - **Generate now** and **Rewrite now** are picked up within about 10 seconds. A draft usually takes about a minute.
 - While the Mac is online, **everything** is drafted straight away: uploads (**Generate now** or **Upload, don't wait**) and comments (**Rewrite now** or **Request changes**). "Now" items go first.
@@ -71,6 +89,7 @@ After you approve a draft, your Mac posts it at the **Post at** time, or straigh
 - **Where keys are kept:** Instagram and TikTok keys stay on your Mac in `~/.content-studio/secrets.json`, readable by you only. The database only gets the account names, so Brand setup can show what's connected.
 - **If something fails:** the draft stays in **Approved** with the reason. Fix it, then press **Try posting again**.
   - A platform that already worked isn't posted twice.
+  - If the connection dropped while Instagram was publishing, the next try first asks Instagram whether it went out, and doesn't post it again if it did.
   - Failed posts are never retried on their own, so nothing double-posts.
 
 #### Instagram (once per Meta business)
