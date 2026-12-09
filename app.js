@@ -21,9 +21,16 @@ const lset = (k, v) => { try { localStorage.setItem(k, v); } catch { } };
 const banner = m => { $("#offline").textContent = m || ""; $("#offline").hidden = !m; };
 
 let brand = lget("cs-brand") || "all", revStatus = "review", adStatus = "review", me = "You", pending = [];
-const S = { brands: {}, uploads: [], drafts: [], ads: [], worker: null };
-// The Mac worker checks in every minute; treat it as offline after 3 minutes of silence.
-const macOnline = () => !!S.worker?.last_seen && Date.now() - new Date(S.worker.last_seen).getTime() < 180_000;
+const S = { brands: {}, uploads: [], drafts: [], ads: [], workers: [] };
+// Each computer running the worker (Mac, Windows PC) checks in every minute; a computer is offline
+// after 3 minutes of silence. Work goes to whichever one is online.
+const seen = w => !!w?.last_seen && Date.now() - new Date(w.last_seen).getTime() < 180_000;
+const kind = w => w.id === "mac" || /^(mac|darwin)/.test(w.id) ? "Mac" : /^windows/.test(w.id) ? "Windows PC" : "computer";
+const onlineWorkers = () => S.workers.filter(seen);
+const macOnline = () => onlineWorkers().length > 0;
+// "your Mac", "your Windows PC" or "your computer", for whichever is (or was last) online.
+const who = () => { const ws = onlineWorkers().length ? onlineWorkers() : S.workers; const ks = [...new Set(ws.map(kind))]; return "your " + (ks.length === 1 ? ks[0] : "computer"); };
+const Who = () => "Y" + who().slice(1);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 if (!/^https:\/\/.+\.supabase\.co$/.test(SUPABASE_URL) || !SUPABASE_ANON_KEY || SUPABASE_ANON_KEY.startsWith("PASTE")) {
@@ -153,10 +160,10 @@ $("#upForm").addEventListener("submit", async e => {
     if (error) throw error;
     pending.forEach(p => URL.revokeObjectURL(p.url)); pending = []; renderSheet(); $("#upPrompt").value = "";
     await loadTable("uploads"); renderUploads();
-    if (!now) { st.textContent = ""; toast(macOnline() ? "Uploaded. Your Mac is drafting it now; it'll appear under Review." : "Uploaded. It's drafted as soon as your Mac is on."); }
-    else if (!macOnline()) st.textContent = "Saved. Your Mac is offline, so it'll be drafted as soon as your Mac is on and awake.";
+    if (!now) { st.textContent = ""; toast(macOnline() ? `Uploaded. ${Who()} is drafting it now; it'll appear under Review.` : `Uploaded. It's drafted as soon as ${who()} is on.`); }
+    else if (!macOnline()) st.textContent = `Saved. ${Who()} is offline, so it'll be drafted as soon as ${who()} is on and awake.`;
     else {
-      st.textContent = "Your Mac is writing the draft with Claude Code… usually about a minute.";
+      st.textContent = `${Who()} is writing the draft with Claude Code… usually about a minute.`;
       const u = await waitFor("uploads", row.id, r => r.status === "drafted" || (r.status === "queued" && r.last_error));
       if (u?.status === "drafted") { st.textContent = ""; revStatus = "review"; await loadTable("drafts"); renderAll(true); location.hash = "#review"; toast("Draft ready to review."); }
       else if (u?.last_error) st.textContent = "Couldn't draft it: " + u.last_error + " It's back in the queue and will be retried.";
@@ -173,13 +180,13 @@ function renderUploads() {
   const l = S.uploads.filter(inBrand).slice(0, 12);
   $("#upList").innerHTML = l.length ? l.map(u => {
     const a = (u.assets || [])[0], n = (u.assets || []).length;
-    return `<div class="item">${a && !isVid(a) ? `<img class="thumb" src="${esc(safeUrl(a.url))}" alt="">` : `<div class="thumb"></div>`}<div><strong>${esc(bname(u.brand))}</strong> · ${n} file${n === 1 ? "" : "s"}<div class="note">${esc((u.prompt || "No brief").slice(0, 90))}</div></div>${u.last_error && u.status === "queued" ? `<div class="err">Last try failed: ${esc(u.last_error)}</div>` : ""}</div><span class="tag ${esc(u.status)}">${{ queued: u.last_error ? "Retrying soon" : macOnline() ? "Up next" : "Waiting for Mac", generating: "Writing…", drafted: "Drafted" }[u.status] || esc(u.status)}</span></div>`;
+    return `<div class="item">${a && !isVid(a) ? `<img class="thumb" src="${esc(safeUrl(a.url))}" alt="">` : `<div class="thumb"></div>`}<div><strong>${esc(bname(u.brand))}</strong> · ${n} file${n === 1 ? "" : "s"}<div class="note">${esc((u.prompt || "No brief").slice(0, 90))}</div></div>${u.last_error && u.status === "queued" ? `<div class="err">Last try failed: ${esc(u.last_error)}</div>` : ""}</div><span class="tag ${esc(u.status)}">${{ queued: u.last_error ? "Retrying soon" : macOnline() ? "Up next" : "Waiting for " + who().slice(5), generating: "Writing…", drafted: "Drafted" }[u.status] || esc(u.status)}</span></div>`;
   }).join("") : `<p class="note">No batches yet.</p>`;
 }
 
 /* ---------- review ---------- */
 const inTab = (d, k) => d.status === k || (k === "changes" && d.status === "rewriting") || (k === "approved" && d.status === "posting");
-// Post results are plain text from the Mac; turn the links in them into clickable links.
+// Post results are plain text from the worker; turn the links in them into clickable links.
 const linkify = t => esc(t).replace(/https:\/\/[^\s<]+/g, u => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`).replace(/\n/g, "<br>");
 const RS = [["review", "To review"], ["changes", "Changes requested"], ["approved", "Approved"], ["posted", "Posted"], ["rejected", "Rejected"]];
 function renderDrafts() {
@@ -198,9 +205,9 @@ function draftCard(d) {
     <div class="facts" style="margin-top:10px"><span>${esc(bname(d.brand))}</span><span>${esc(d.format || "post")}</span><span>Revision ${esc(d.revision || 1)}</span><span>${esc(when(d.updated_at))}</span></div>
     ${d.status === "rewriting" ? `<p><span class="tag rewriting">Claude is rewriting this…</span></p>` : ""}
     ${d.last_error && d.status === "changes" ? `<p class="err">Last rewrite failed: ${esc(d.last_error)}</p>` : ""}
-    ${d.status === "posting" ? `<p><span class="tag rewriting">Your Mac is posting this…</span></p>` : ""}
+    ${d.status === "posting" ? `<p><span class="tag rewriting">${Who()} is posting this…</span></p>` : ""}
     ${d.last_error && d.status === "approved" ? `<p class="err">Posting problem: ${esc(d.last_error)}</p>` : ""}
-    ${d.status === "approved" && !d.last_error ? `<p class="note">${manual ? "This brand is set to hold approved posts: post it yourself, then press Mark as posted." : d.scheduled_for && new Date(d.scheduled_for) > new Date() ? "Your Mac posts it on " + esc(new Date(d.scheduled_for).toLocaleString()) + "." : macOnline() ? "Your Mac is about to post it." : "Posts as soon as your Mac is on."}</p>` : ""}
+    ${d.status === "approved" && !d.last_error ? `<p class="note">${manual ? "This brand is set to hold approved posts: post it yourself, then press Mark as posted." : d.scheduled_for && new Date(d.scheduled_for) > new Date() ? Who() + " posts it on " + esc(new Date(d.scheduled_for).toLocaleString()) + "." : macOnline() ? Who() + " is about to post it." : "Posts as soon as " + who() + " is on."}</p>` : ""}
     ${d.post_result ? `<p class="note">${linkify(d.post_result)}</p>` : ""}</div>
   <div><h3>${esc(d.title || "Untitled draft")}</h3>
     <label>Instagram caption</label><textarea data-f="ig_caption" rows="6" ${ro ? "readonly" : ""}>${esc(d.ig_caption)}</textarea>
@@ -235,11 +242,11 @@ $("#drafts").addEventListener("click", async e => {
   b.disabled = true;
   const { error } = await sb.from("drafts").update(upd).eq("id", d.id);
   if (error) { toast("Couldn't save: " + error.message); b.disabled = false; return; }
-  if (act === "rewrite") toast(macOnline() ? "Your Mac is rewriting it… usually about a minute." : "Saved. Your Mac is offline, so it's rewritten once your Mac is on.");
-  else if (act === "changes") toast(macOnline() ? "Sent back. Your Mac is rewriting it now." : "Sent back. It's rewritten once your Mac is on.");
+  if (act === "rewrite") toast(macOnline() ? `${Who()} is rewriting it… usually about a minute.` : `Saved. ${Who()} is offline, so it's rewritten once ${who()} is on.`);
+  else if (act === "changes") toast(macOnline() ? `Sent back. ${Who()} is rewriting it now.` : `Sent back. It's rewritten once ${who()} is on.`);
   else if (act === "approved" || act === "retrypost") {
     const manual = (S.brands[d.brand] || {}).mode === "manual", later = upd.scheduled_for && new Date(upd.scheduled_for) > new Date();
-    toast(manual ? "Approved. This brand holds posts for you to post by hand." : later ? "Approved. Your Mac posts it at the scheduled time." : macOnline() ? "Approved. Your Mac is posting it now." : "Approved. It posts as soon as your Mac is on.");
+    toast(manual ? "Approved. This brand holds posts for you to post by hand." : later ? `Approved. ${Who()} posts it at the scheduled time.` : macOnline() ? `Approved. ${Who()} is posting it now.` : `Approved. It posts as soon as ${who()} is on.`);
   }
   else toast({ posted: "Marked as posted.", rejected: "Rejected.", save: "Saved." }[act]);
   await loadTable("drafts"); renderDrafts(); renderAds();
@@ -289,13 +296,15 @@ $("#adList").addEventListener("click", async e => {
 });
 
 /* ---------- setup ---------- */
-const FIELDS = [["standard_prompt", "Standard prompt", "textarea", 8, "Who we are, who we sell to, tone, what to always/never say, emoji use, CTA style, caption length…"], ...[["reel", "Reels"], ["carousel", "Carousel posts"], ["single", "Single posts"], ["story", "Stories"]].map(([f, n]) => [`prompt_${f}`, `Standard prompt for ${n.toLowerCase()}`, "textarea", 6, `Blank uses the built-in ${n.toLowerCase()} prompt.`]), ["voice", "Voice in three words", "input", 0, "e.g. hyped, trustworthy, local"], ["hashtags", "Always-use hashtags", "input", 0, "#hypebaysg #sneakerssg"], ["ig_handle", "Instagram account", "input", 0, "@handle"], ["tiktok_handle", "TikTok account", "input", 0, "@handle"], ["mode", "After approval", "select", 0, [["post", "Post automatically (from your Mac)"], ["manual", "Hold. I'll post by hand."]]], ["tiktok_mode", "TikTok posting", "select", 0, [["inbox", "Send to my TikTok inbox to finish in the app"], ["direct", "Post directly (after TikTok approves the app)"]]]];
+const FIELDS = [["standard_prompt", "Standard prompt", "textarea", 8, "Who we are, who we sell to, tone, what to always/never say, emoji use, CTA style, caption length…"], ...[["reel", "Reels"], ["carousel", "Carousel posts"], ["single", "Single posts"], ["story", "Stories"]].map(([f, n]) => [`prompt_${f}`, `Standard prompt for ${n.toLowerCase()}`, "textarea", 6, `Blank uses the built-in ${n.toLowerCase()} prompt.`]), ["voice", "Voice in three words", "input", 0, "e.g. hyped, trustworthy, local"], ["hashtags", "Always-use hashtags", "input", 0, "#hypebaysg #sneakerssg"], ["ig_handle", "Instagram account", "input", 0, "@handle"], ["tiktok_handle", "TikTok account", "input", 0, "@handle"], ["mode", "After approval", "select", 0, [["post", "Post automatically (from your computer)"], ["manual", "Hold. I'll post by hand."]]], ["tiktok_mode", "TikTok posting", "select", 0, [["inbox", "Send to my TikTok inbox to finish in the app"], ["direct", "Post directly (after TikTok approves the app)"]]]];
 function connLine(id) {
-  const c = S.worker?.connections || {}, ig = c.instagram?.[id], tt = c.tiktok?.[id];
-  const how = "On your Mac, in Terminal: <code>cd ~/content-studio-worker && node studio-worker.mjs connect-";
-  return `<div class="note" style="margin-top:12px"><strong>Connected on your Mac</strong><br>
-    Instagram: ${ig ? esc(ig) : `not connected. ${how}instagram</code>`}<br>
-    TikTok: ${tt ? esc(tt) : `not connected. ${how}tiktok ${esc(id)}</code>`}</div>`;
+  // Accounts connected on each computer (names only). Only a computer with an account posts.
+  const on = (p) => S.workers.filter(w => w.connections?.[p]?.[id]).map(w => `${esc(w.connections[p][id])} (on ${esc(kind(w) === "computer" ? w.host || w.id : "the " + kind(w))})`).join(", ");
+  const ig = on("instagram"), tt = on("tiktok");
+  const how = "On the computer that should post, in Terminal or PowerShell: <code>cd ~/content-studio-worker; node studio-worker.mjs connect-";
+  return `<div class="note" style="margin-top:12px"><strong>Connected for posting</strong><br>
+    Instagram: ${ig || `not connected. ${how}instagram</code>`}<br>
+    TikTok: ${tt || `not connected. ${how}tiktok ${esc(id)}</code>`}</div>`;
 }
 function renderSetup() {
   $("#setupForms").innerHTML = BRANDS.map(b => {
@@ -317,9 +326,15 @@ $("#setupForms").addEventListener("submit", async e => {
 /* ---------- data ---------- */
 const typingIn = sel => document.activeElement?.closest?.(sel);
 function renderMac() {
-  const el = $("#macStatus"), on = macOnline(); el.hidden = !signedIn; el.classList.toggle("on", on);
-  el.querySelector("span").textContent = on ? (S.worker.detail && S.worker.detail !== "Idle" ? "Mac: " + S.worker.detail.toLowerCase() : "Mac online") : "Mac offline";
-  el.title = on ? "Claude Code on " + (S.worker.host || "your Mac") + " is drafting posts." : S.worker ? "Last seen " + new Date(S.worker.last_seen).toLocaleString() + ". Drafts wait in the queue until your Mac is on." : "The Mac worker isn't set up yet. See the README.";
+  const el = $("#macStatus"), ons = onlineWorkers(), on = ons.length > 0; el.hidden = !signedIn; el.classList.toggle("on", on);
+  const name = w => kind(w) === "computer" ? (w.host || w.id) : kind(w) === "Windows PC" ? "Windows" : "Mac";
+  const busy = ons.find(w => w.detail && !/^(idle|signed in)$/i.test(w.detail));
+  const names = [...new Set((on ? ons : S.workers).map(name))].join(" + ") || "Mac";
+  el.querySelector("span").textContent = busy ? name(busy) + ": " + busy.detail.toLowerCase() : names + (on ? " online" : " offline");
+  el.title = on ? ons.map(w => `Claude Code on ${w.host || name(w)} (${name(w)}) is online${w.detail && w.detail !== "Idle" ? ": " + w.detail.toLowerCase() : ""}.`).join("\n")
+      + S.workers.filter(w => !seen(w)).map(w => `\n${w.host || name(w)} (${name(w)}) is offline, last seen ${new Date(w.last_seen).toLocaleString()}.`).join("")
+    : S.workers.length ? S.workers.map(w => `${w.host || name(w)} (${name(w)}) last seen ${new Date(w.last_seen).toLocaleString()}.`).join("\n") + "\nDrafts wait in the queue until one of them is on."
+    : "No computer is set up to draft yet. See the README.";
 }
 setInterval(() => signedIn && renderMac(), 30_000);
 function renderAll(force) { renderMac(); renderChips(); renderStd(); renderUploads(); if (force || !typingIn("#drafts")) renderDrafts(); if (force || !typingIn("#adList,#adReq")) renderAds(); if (force || !typingIn("#setupForms")) renderSetup(); }
@@ -328,13 +343,13 @@ const Q = {
   uploads: () => sb.from("uploads").select("*").order("created_at", { ascending: false }).limit(200),
   drafts: () => sb.from("drafts").select("*").order("updated_at", { ascending: false }).limit(300),
   adtests: () => sb.from("adtests").select("*").order("updated_at", { ascending: false }).limit(200),
-  worker_status: () => sb.from("worker_status").select("*").eq("id", "mac").maybeSingle()
+  worker_status: () => sb.from("worker_status").select("*").order("last_seen", { ascending: false })
 };
 async function loadTable(t) {
   const { data, error } = await Q[t]();
   if (error) throw error;
   if (t === "brands") { S.brands = {}; data.forEach(r => S.brands[r.id] = r); }
-  else if (t === "worker_status") S.worker = data;
+  else if (t === "worker_status") S.workers = data || [];
   else S[t === "adtests" ? "ads" : t] = data;
 }
 let liveTimer;

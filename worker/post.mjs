@@ -1,6 +1,6 @@
-// Posting to Instagram and TikTok, run by the Mac worker.
+// Posting to Instagram and TikTok, run by the worker on your Mac or Windows PC.
 //
-// Access tokens live only on this Mac, in ~/.content-studio/secrets.json (mode 600).
+// Access tokens live only on the computer that posts, in ~/.content-studio/secrets.json (mode 600).
 // The database only ever sees account names (to show "connected" on the site), never tokens.
 
 import fs from "node:fs";
@@ -22,7 +22,7 @@ const SECRETS_FILE = path.join(HOME_DIR, "secrets.json");
 const POLL_MS = Number(process.env.STUDIO_POST_POLL_MS || 5000);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// ---------- secrets on this Mac ----------
+// ---------- secrets on this computer ----------
 export function loadSecrets() {
   try { return JSON.parse(fs.readFileSync(SECRETS_FILE, "utf8")); } catch { return {}; }
 }
@@ -68,7 +68,7 @@ async function graph(p, params, token, method = "GET") {
 
 export async function connectInstagram(sb) {
   console.log("Connect Instagram\n\nPaste the access token from Meta (Business settings → System users → Generate token).");
-  console.log("It's saved only on this Mac. Nothing is shown while you paste.\n");
+  console.log("It's saved only on this computer. Nothing is shown while you paste.\n");
   const token = await ask("Access token: ", true);
   if (!token) throw new Error("No token entered.");
   const pages = await graph("me/accounts", { fields: "name,instagram_business_account{id,username}", limit: 100 }, token);
@@ -132,12 +132,15 @@ async function igWait(id, token) {
 
 const isVideo = (a) => (a.contentType || "").startsWith("video/");
 
-async function postInstagram(sb, d, acct) {
+// beforePublish(containerId) is awaited before each media_publish call, so that if the answer is
+// lost (dropped connection) a later try can ask Instagram whether it went out, instead of posting twice.
+async function postInstagram(sb, d, acct, beforePublish = async () => {}) {
   const { ig_user_id: ig, token } = acct;
   const assets = d.assets || [];
   if (!assets.length) throw new Error("There's no photo or video to post.");
   const container = async (params) => { const { id } = await graph(`${ig}/media`, params, token, "POST"); await igWait(id, token); return id; };
   const publish = async (id) => {
+    await beforePublish(id);
     const { id: mediaId } = await graph(`${ig}/media_publish`, { creation_id: id }, token, "POST");
     const { permalink } = await graph(mediaId, { fields: "permalink" }, token).catch(() => ({}));
     return { id: mediaId, url: permalink || null };
@@ -204,7 +207,7 @@ async function tiktokAccount(brand) {
   const a = s.tiktok?.accounts?.[brand];
   if (!a) return null;
   if (Date.now() < a.expires_at - 5 * 60_000) return a;
-  if (Date.now() > a.refresh_expires_at) throw new Error("TikTok sign-in has expired. Connect TikTok again on your Mac.");
+  if (Date.now() > a.refresh_expires_at) throw new Error("TikTok sign-in has expired. Connect TikTok again on the computer that posts.");
   const t = await tiktokForm("/v2/oauth/token/", { client_key: s.tiktok.client_key, client_secret: s.tiktok.client_secret, grant_type: "refresh_token", refresh_token: a.refresh_token });
   saveTokens(a, t);
   saveSecrets(s);
@@ -216,7 +219,7 @@ export async function connectTiktok(sb, brandArg) {
   s.tiktok ||= { accounts: {} };
   s.tiktok.accounts ||= {};
   if (!s.tiktok.client_key || !s.tiktok.client_secret) {
-    console.log("Connect TikTok\n\nFrom developers.tiktok.com → your app → Credentials. Saved only on this Mac.\n");
+    console.log("Connect TikTok\n\nFrom developers.tiktok.com → your app → Credentials. Saved only on this computer.\n");
     s.tiktok.client_key = await ask("Client key: ");
     s.tiktok.client_secret = await ask("Client secret (hidden): ", true);
     if (!s.tiktok.client_key || !s.tiktok.client_secret) throw new Error("Both the client key and secret are needed.");
@@ -236,7 +239,10 @@ export async function connectTiktok(sb, brandArg) {
   console.log(`\n1. A browser window opens. Log in to ${brand.name}'s TikTok account (log out of any other first) and allow access.`);
   console.log("2. You land on a Content Studio page. Copy the address it shows and paste it here.\n");
   console.log(url.toString() + "\n");
-  try { spawn("open", [url.toString()], { stdio: "ignore", detached: true }).on("error", () => {}).unref(); } catch { }
+  try {
+    const [cmd, args] = process.platform === "win32" ? ["explorer.exe", [url.toString()]] : process.platform === "darwin" ? ["open", [url.toString()]] : ["xdg-open", [url.toString()]];
+    spawn(cmd, args, { stdio: "ignore", detached: true }).on("error", () => {}).unref();
+  } catch { }
   const back = new URL(await ask("Paste the address here: "));
   if (back.searchParams.get("error")) throw new Error(`TikTok said: ${back.searchParams.get("error_description") || back.searchParams.get("error")}`);
   if (back.searchParams.get("state") !== state) throw new Error("That address is from a different sign-in attempt. Run this again.");
@@ -300,6 +306,23 @@ async function postTiktok(sb, d, mode, acct) {
   return { publish_id: init.publish_id, status, mode, note };
 }
 
+// Containers we asked Instagram to publish without getting an answer. If any shows PUBLISHED,
+// the post went out: don't post it again. If Instagram can't say, stop and ask the owner to check.
+async function igEarlierAttempt(ids, token) {
+  if (!ids?.length) return null;
+  let published = 0;
+  for (const id of ids) {
+    let j;
+    try { j = await graph(id, { fields: "status_code" }, token); }
+    catch (e) {
+      if (String(e.message).startsWith("Instagram:")) continue; // Instagram answered: that container doesn't exist any more
+      throw new Error(`An earlier try may already have posted this to Instagram, and Instagram couldn't confirm it (${e.message}). Check Instagram, then press Try posting again or mark it as posted.`);
+    }
+    if (j.status_code === "PUBLISHED") published++;
+  }
+  return published ? { url: null, note: "Posted on an earlier try; the confirmation was lost, so it wasn't posted again." } : null;
+}
+
 // ---------- post one approved draft ----------
 // Returns { post_state, errors[] }. post_state is saved after each platform so a retry never repeats one.
 export async function postDraft(sb, d, brand, saveState) {
@@ -310,15 +333,22 @@ export async function postDraft(sb, d, brand, saveState) {
   if (want.instagram && !state.instagram?.done) {
     try {
       const acct = secrets.instagram?.[d.brand];
-      if (!acct) throw new Error(`Instagram isn't connected for ${brand.name} on your Mac yet.`);
-      state.instagram = { ...(await postInstagram(sb, d, acct)), done: true, at: new Date().toISOString() };
+      if (!acct) throw new Error(`Instagram isn't connected for ${brand.name} on this computer yet.`);
+      // An earlier try sent a publish request but never heard back: ask Instagram before posting again.
+      const sent = await igEarlierAttempt(state.ig_publishing, acct.token);
+      if (sent) state.instagram = { ...sent, done: true, at: new Date().toISOString() };
+      else state.instagram = { ...(await postInstagram(sb, d, acct, async (id) => {
+        state.ig_publishing = [...(state.ig_publishing || []), id];
+        await saveState(state);
+      })), done: true, at: new Date().toISOString() };
+      delete state.ig_publishing;
       await saveState(state);
     } catch (e) { errors.push(String(e.message || e)); }
   }
   if (want.tiktok && !state.tiktok?.done) {
     try {
       const acct = await tiktokAccount(d.brand);
-      if (!acct) throw new Error(`TikTok isn't connected for ${brand.name} on your Mac yet.`);
+      if (!acct) throw new Error(`TikTok isn't connected for ${brand.name} on this computer yet.`);
       state.tiktok = { ...(await postTiktok(sb, d, brand.tiktok_mode || "inbox", acct)), done: true, at: new Date().toISOString() };
       await saveState(state);
     } catch (e) { errors.push(String(e.message || e)); }

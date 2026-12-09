@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Content Studio worker: runs on your Mac and writes drafts with Claude Code,
+// Content Studio worker: runs on your Mac or Windows PC and writes drafts with Claude Code,
 // so drafting uses your Claude plan. No API key.
+// Several computers can run it at once: each item is claimed by exactly one of them first.
 //
 //   node studio-worker.mjs login   sign in once (reads STUDIO_EMAIL / STUDIO_PASSWORD)
 //   node studio-worker.mjs run     keep running: anything waiting is picked up within ~10 s
@@ -22,12 +23,17 @@ const SUPABASE_URL = process.env.STUDIO_SUPABASE_URL || "https://msivnrvyowuewmc
 const SUPABASE_KEY = process.env.STUDIO_SUPABASE_KEY || "sb_publishable_9DFLYfdYGdKe7urI6QI1jw_y0-y4xXQ";
 const CLAUDE_BIN = process.env.CLAUDE_BIN || "claude";
 const CLAUDE_MODEL = process.env.STUDIO_CLAUDE_MODEL || ""; // empty = Claude Code's default for your plan
-const WORKER_ID = "mac";
+const IS_WIN = process.platform === "win32";
+// One status row per computer. The Mac keeps the id "mac" it has always used.
+const slug = (s) => String(s).toLowerCase().replace(/\.local$/, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "pc";
+const WORKER_ID = process.env.STUDIO_WORKER_ID
+  || (process.platform === "darwin" ? "mac" : `${IS_WIN ? "windows" : process.platform}-${slug(os.hostname())}`);
 
 const POLL_MS = 10_000;               // check for "Generate now" / "Rewrite now"
 const RETRY_AFTER_MIN = 30;           // after a failure, wait this long before trying that item again
 const HEARTBEAT_MS = 60_000;
 const STALE_CLAIM_MIN = 15;           // a claim older than this is assumed crashed and retried
+const KEEPALIVE_MS = 2 * 60_000;      // while posting, refresh the claim so no other computer thinks it crashed
 const CLAUDE_TIMEOUT_MS = 6 * 60_000;
 const MAX_IMAGES = 12;
 const IMAGE_TYPES = { "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp" };
@@ -117,6 +123,18 @@ async function fetchMedia(assets, dir) {
   return lines.join("\n");
 }
 
+// On Windows, npm installs Claude Code as claude.cmd, which Node can't start without a shell
+// (and a shell would mangle the long prompt arguments). Run its cli.js with Node instead.
+function claudeCommand(args) {
+  let bin = CLAUDE_BIN;
+  if (IS_WIN && /\.(cmd|bat)$/i.test(bin)) {
+    const cli = path.join(path.dirname(bin), "node_modules", "@anthropic-ai", "claude-code", "cli.js");
+    if (fs.existsSync(cli)) return [process.execPath, [cli, ...args]];
+    bin = bin.replace(/\.(cmd|bat)$/i, ".exe");
+  }
+  return [bin, args];
+}
+
 function runClaude(prompt, cwd) {
   const args = [
     "-p", "--output-format", "json", "--json-schema", JSON.stringify(OUTPUT_SCHEMA),
@@ -126,7 +144,8 @@ function runClaude(prompt, cwd) {
   ];
   if (CLAUDE_MODEL) args.push("--model", CLAUDE_MODEL);
   return new Promise((resolve, reject) => {
-    const child = spawn(CLAUDE_BIN, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: process.env });
+    const [bin, argv] = claudeCommand(args);
+    const child = spawn(bin, argv, { cwd, stdio: ["pipe", "pipe", "pipe"], env: process.env, windowsHide: true });
     let out = "", err = "";
     const timer = setTimeout(() => { child.kill("SIGTERM"); reject(new Error("Claude Code took too long (over 6 minutes).")); }, CLAUDE_TIMEOUT_MS);
     child.stdout.on("data", (d) => (out += d));
@@ -136,7 +155,7 @@ function runClaude(prompt, cwd) {
       clearTimeout(timer);
       let res;
       try { res = JSON.parse(out); } catch {
-        return reject(new Error(`Claude Code didn't answer properly (exit ${code}): ${(err || out).trim().slice(0, 300) || "no output"}. If it says you're logged out, open Terminal and run: claude`));
+        return reject(new Error(`Claude Code didn't answer properly (exit ${code}): ${(err || out).trim().slice(0, 300) || "no output"}. If it says you're logged out, open ${IS_WIN ? "PowerShell" : "Terminal"} and run: claude`));
       }
       if (res.is_error) return reject(new Error(`Claude Code: ${String(res.result || res.subtype || "error").slice(0, 300)}`));
       const obj = res.structured_output ?? extractJson(res.result);
@@ -179,9 +198,10 @@ const errText = (e) => String(e?.message || e).slice(0, 500);
 
 // ---------- write a first draft from an upload ----------
 async function draftUpload(id) {
+  const claim = new Date().toISOString();
   const { data: u, error } = await sb.from("uploads")
-    .update({ status: "generating", claimed_at: new Date().toISOString(), last_error: null })
-    .eq("id", id).or(`status.eq.queued,and(status.eq.generating,claimed_at.lt.${staleBefore()})`)
+    .update({ status: "generating", claimed_at: claim, last_error: null })
+    .eq("id", id).or(`status.eq.queued,and(status.in.(generating,drafted),draft_id.is.null,claimed_at.lt.${staleBefore()})`)
     .select("*").maybeSingle();
   if (error) throw error;
   if (!u) return; // someone else has it, or it's done
@@ -194,6 +214,12 @@ async function draftUpload(id) {
       const list = await fetchMedia(assets, dir);
       return runClaude(`${formatGuide(u.format, brand)}\n\n${brandBlock(brand)}\n\nOwner's brief for this batch:\n${u.prompt || "(no brief - work from the media)"}\n\nFormat chosen by the owner: ${u.format === "auto" ? "let Claude choose" : u.format}\n\nMedia (files are in the current folder):\n${list}\n\nWrite the post.`, dir);
     });
+    // Only save if the claim is still ours. If this took so long that another computer took the
+    // item over, let that one finish it, so the upload never turns into two drafts.
+    const { data: mine, error: mErr } = await sb.from("uploads").update({ status: "drafted" })
+      .eq("id", u.id).eq("status", "generating").eq("claimed_at", claim).select("id").maybeSingle();
+    if (mErr) throw mErr;
+    if (!mine) { log(`  upload ${u.id} was taken over by another computer; not saving a second draft`); return; }
     const ts = new Date().toISOString();
     const { data: draft, error: dErr } = await sb.from("drafts").insert({
       brand: u.brand, upload_id: u.id, title: out.title, format: out.format,
@@ -201,20 +227,22 @@ async function draftUpload(id) {
       status: "review", revision: 1, comments: [{ by: "Claude", text: out.note, at: ts }], created_at: ts, updated_at: ts,
     }).select("id").single();
     if (dErr) throw dErr;
-    const { error: fErr } = await sb.from("uploads").update({ status: "drafted", draft_id: draft.id, claimed_at: null }).eq("id", u.id);
+    const { error: fErr } = await sb.from("uploads").update({ draft_id: draft.id, claimed_at: null }).eq("id", u.id);
     if (fErr) throw fErr;
     log(`  drafted upload ${u.id} -> draft ${draft.id}`);
   } catch (e) {
     log(`  upload ${u.id} failed: ${errText(e)}`);
     // back to the queue; claimed_at marks when it failed, so it's retried after RETRY_AFTER_MIN, not every 10 s
-    await sb.from("uploads").update({ status: "queued", priority: "queue", claimed_at: new Date().toISOString(), last_error: errText(e) }).eq("id", u.id);
+    await sb.from("uploads").update({ status: "queued", priority: "queue", claimed_at: new Date().toISOString(), last_error: errText(e) })
+      .eq("id", u.id).in("status", ["generating", "drafted"]).eq("claimed_at", claim).is("draft_id", null);
   }
 }
 
 // ---------- rewrite a draft from its comments ----------
 async function reviseDraft(id) {
+  const claim = new Date().toISOString();
   const { data: d, error } = await sb.from("drafts")
-    .update({ status: "rewriting", claimed_at: new Date().toISOString(), last_error: null })
+    .update({ status: "rewriting", claimed_at: claim, last_error: null })
     .eq("id", id).or(`status.eq.changes,and(status.eq.rewriting,claimed_at.lt.${staleBefore()})`)
     .select("*").maybeSingle();
   if (error) throw error;
@@ -233,17 +261,19 @@ async function reviseDraft(id) {
       return runClaude(`${formatGuide(otherFormat ? "auto" : d.format, brand)}\n\n${brandBlock(brand)}\n\nRewrite this draft. Address the owner's latest comment fully, and keep anything earlier comments already settled.\n\nCurrent format: ${d.format}\nCurrent Instagram caption:\n${d.ig_caption}\n\nCurrent TikTok caption:\n${d.tiktok_caption}\n\nComment thread, oldest first:\n${thread}\n\nLatest comment from the owner: ${latest?.text || "(none)"}\n\nMedia, in the current order (files are in the current folder):\n${list}`, dir);
     });
     const ts = new Date().toISOString();
-    const { error: uErr } = await sb.from("drafts").update({
+    // Only if the claim is still ours (see draftUpload).
+    const { data: mine, error: uErr } = await sb.from("drafts").update({
       title: out.title, format: out.format, ig_caption: out.ig_caption, tiktok_caption: out.tiktok_caption,
       assets: reorder(assets, out.asset_order), revision: (d.revision || 1) + 1,
       comments: [...comments, { by: "Claude", text: out.note, at: ts }],
       status: "review", priority: "queue", claimed_at: null, updated_at: ts,
-    }).eq("id", d.id);
+    }).eq("id", d.id).eq("status", "rewriting").eq("claimed_at", claim).select("id").maybeSingle();
     if (uErr) throw uErr;
-    log(`  rewrote draft ${d.id}`);
+    log(mine ? `  rewrote draft ${d.id}` : `  draft ${d.id} was taken over by another computer; not saving this rewrite`);
   } catch (e) {
     log(`  draft ${d.id} failed: ${errText(e)}`);
-    await sb.from("drafts").update({ status: "changes", priority: "queue", claimed_at: new Date().toISOString(), last_error: errText(e) }).eq("id", d.id);
+    await sb.from("drafts").update({ status: "changes", priority: "queue", claimed_at: new Date().toISOString(), last_error: errText(e) })
+      .eq("id", d.id).eq("status", "rewriting").eq("claimed_at", claim);
   }
 }
 
@@ -254,8 +284,13 @@ async function postApproved(id) {
     .eq("id", id).eq("status", "approved").is("last_error", null)
     .select("*").maybeSingle();
   if (error) throw error;
-  if (!d) return;
+  if (!d) return; // another computer got it first
   await heartbeat(`Posting "${d.title || "a draft"}"`);
+  // Long video posts can take a while: keep the claim fresh so no computer marks it as interrupted.
+  const keepalive = setInterval(() => {
+    sb.from("drafts").update({ claimed_at: new Date().toISOString() }).eq("id", d.id).eq("status", "posting")
+      .then(({ error: kErr }) => kErr && log("  couldn't refresh the posting claim:", kErr.message));
+  }, KEEPALIVE_MS);
   try {
     const { data: brand, error: bErr } = await sb.from("brands").select("*").eq("id", d.brand).single();
     if (bErr) throw bErr;
@@ -274,24 +309,33 @@ async function postApproved(id) {
   } catch (e) {
     log(`  draft ${d.id} posting failed: ${errText(e)}`);
     await sb.from("drafts").update({ status: "approved", claimed_at: null, last_error: errText(e) }).eq("id", d.id);
-  }
+  } finally { clearInterval(keepalive); }
 }
 
 // Approved drafts that are due, for brands set to post automatically. A post interrupted mid-way
-// (Mac shut down) is not retried blindly: it goes back to Approved with a note to check first.
+// (computer shut down) is not retried blindly: it goes back to Approved with a note to check first.
+// A computer only takes a post it holds an Instagram or TikTok account for, so a computer that only
+// drafts (no accounts connected) never grabs a post and fails it.
 async function findPosts() {
   const nowIso = new Date().toISOString();
-  await sb.from("drafts").update({ status: "approved", claimed_at: null, last_error: "Posting was interrupted (was the Mac shut down?). Check Instagram and TikTok, then press Try posting again." })
+  const conn = connectionsSummary();
+  const canPost = (r) => {
+    const st = r.post_state || {}, p = r.platforms || {};
+    return (p.instagram !== false && !st.instagram?.done && conn.instagram[r.brand])
+      || (p.tiktok !== false && !st.tiktok?.done && conn.tiktok[r.brand]);
+  };
+  if (!Object.keys(conn.instagram).length && !Object.keys(conn.tiktok).length) return [];
+  await sb.from("drafts").update({ status: "approved", claimed_at: null, last_error: "Posting was interrupted (was the computer shut down?). Check Instagram and TikTok, then press Try posting again." })
     .eq("status", "posting").lt("claimed_at", staleBefore());
   const [{ data: brands, error: bErr }, { data: rows, error }] = await Promise.all([
     sb.from("brands").select("id,mode"),
-    sb.from("drafts").select("id,brand,scheduled_for").eq("status", "approved").is("last_error", null)
+    sb.from("drafts").select("id,brand,scheduled_for,platforms,post_state").eq("status", "approved").is("last_error", null)
       .or(`scheduled_for.is.null,scheduled_for.lte.${nowIso}`).order("approved_at").limit(20),
   ]);
   if (bErr) throw bErr;
   if (error) throw error;
   const auto = new Set(brands.filter((b) => b.mode !== "manual").map((b) => b.id));
-  return rows.filter((r) => auto.has(r.brand)).map((r) => r.id);
+  return rows.filter((r) => auto.has(r.brand) && canPost(r)).map((r) => r.id);
 }
 
 // ---------- finding work ----------
@@ -300,7 +344,7 @@ async function findPosts() {
 async function findWork() {
   const stale = staleBefore(), retryBefore = Date.now() - RETRY_AFTER_MIN * 60_000;
   const [u, d] = await Promise.all([
-    sb.from("uploads").select("id,priority,last_error,claimed_at").or(`status.eq.queued,and(status.eq.generating,claimed_at.lt.${stale})`).order("created_at").limit(50),
+    sb.from("uploads").select("id,priority,last_error,claimed_at").or(`status.eq.queued,and(status.in.(generating,drafted),draft_id.is.null,claimed_at.lt.${stale})`).order("created_at").limit(50),
     sb.from("drafts").select("id,priority,last_error,claimed_at").or(`status.eq.changes,and(status.eq.rewriting,claimed_at.lt.${stale})`).order("updated_at").limit(50),
   ]);
   if (u.error) throw u.error;
@@ -334,7 +378,7 @@ async function processWaiting() {
 }
 
 async function heartbeat(detail) {
-  const { error } = await sb.from("worker_status").upsert({ id: WORKER_ID, host: os.hostname(), last_seen: new Date().toISOString(), detail, connections: connectionsSummary() });
+  const { error } = await sb.from("worker_status").upsert({ id: WORKER_ID, host: os.hostname().replace(/\.local$/, ""), last_seen: new Date().toISOString(), detail, connections: connectionsSummary() });
   if (error) log("heartbeat failed:", error.message);
 }
 
@@ -376,7 +420,7 @@ if (cmd === "login") {
   process.exit(0);
 } else if (cmd === "run") {
   const s = await requireSession();
-  log(`Content Studio worker started as ${s.user.email}`);
+  log(`Content Studio worker started as ${s.user.email} (status id "${WORKER_ID}")`);
   await heartbeat("Idle");
   await processWaiting();
   let lastBeat = Date.now();
