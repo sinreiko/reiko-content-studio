@@ -279,12 +279,17 @@ async function postTiktok(sb, d, mode, acct) {
     const res = await fetch(video.url);
     if (!res.ok) throw new Error(`Couldn't download the video (HTTP ${res.status}).`);
     const buf = Buffer.from(await res.arrayBuffer());
-    const source_info = { source: "FILE_UPLOAD", video_size: buf.length, chunk_size: buf.length, total_chunk_count: 1 };
+    // TikTok takes one piece up to 64 MB; bigger videos go in 10 MB pieces, the last one taking the remainder.
+    const MB = 1024 * 1024, chunk = buf.length <= 64 * MB ? buf.length : 10 * MB, count = Math.floor(buf.length / chunk);
+    const source_info = { source: "FILE_UPLOAD", video_size: buf.length, chunk_size: chunk, total_chunk_count: count };
     init = direct
       ? await tiktokApi("/v2/post/publish/video/init/", { post_info: { title: d.tiktok_caption.slice(0, 2200), privacy_level: privacy, disable_comment: false, disable_duet: false, disable_stitch: false }, source_info }, acct)
       : await tiktokApi("/v2/post/publish/inbox/video/init/", { source_info }, acct);
-    const up = await fetch(init.upload_url, { method: "PUT", headers: { "Content-Type": video.contentType || "video/mp4", "Content-Range": `bytes 0-${buf.length - 1}/${buf.length}` }, body: buf });
-    if (!up.ok) throw new Error(`TikTok upload failed (HTTP ${up.status}).`);
+    for (let k = 0; k < count; k++) {
+      const start = k * chunk, end = k === count - 1 ? buf.length : start + chunk;
+      const up = await fetch(init.upload_url, { method: "PUT", headers: { "Content-Type": video.contentType || "video/mp4", "Content-Range": `bytes ${start}-${end - 1}/${buf.length}` }, body: buf.subarray(start, end) });
+      if (!up.ok) throw new Error(`TikTok upload failed on piece ${k + 1} of ${count} (HTTP ${up.status}).`);
+    }
   } else {
     const urls = [];
     for (const a of assets.slice(0, 35)) urls.push(await igImageUrl(sb, a, d.brand, { feed: false })); // JPEG copies

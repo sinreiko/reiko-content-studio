@@ -1,8 +1,8 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm";
+import * as tus from "https://cdn.jsdelivr.net/npm/tus-js-client@4.3.1/+esm";
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from "./config.js";
 
 const BRANDS = [{ id: "hypebaysg", name: "HypebaySG", c: "var(--hb)" }, { id: "dopamuse", name: "Dopamuse", c: "var(--dm)" }];
-const MAX_BYTES = 50 * 1024 * 1024;
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const bname = id => BRANDS.find(b => b.id === id)?.name || id;
@@ -79,7 +79,6 @@ sheet.addEventListener("drop", e => addFiles(e.dataTransfer.files));
 function addFiles(list) {
   for (const f of list) {
     if (!/^(image|video)\//.test(f.type)) continue;
-    if (f.size > MAX_BYTES) { toast(f.name + " is over 50 MB"); continue; }
     pending.push({ f, url: URL.createObjectURL(f) });
   }
   renderSheet();
@@ -95,6 +94,32 @@ function renderStd() {
   const c = S.brands[$("#upBrand").value] || {}, f = $("#upGoal").value;
   $("#stdPreview").textContent = c.standard_prompt || "No standard prompt yet. Set one under Brand setup.";
   $("#fmtPreview").textContent = f === "auto" ? "Claude picks the format, then follows that format's prompt from Brand setup." : (c[`prompt_${f}`] || "").trim() || "No prompt saved for this format yet, so the built-in one is used. See Brand setup.";
+}
+
+// Upload one file to the media bucket. Small files go in one request; bigger ones (videos) use
+// Supabase's resumable upload in 6 MB pieces, which survives a flaky connection and shows progress.
+// There's no size limit here: the only cap is the one the Supabase project itself allows.
+const MB = 1024 * 1024;
+function uploadMedia(path, f, onPct) {
+  const tooBig = e => /maximum allowed size|too large|413/i.test(String(e?.message || e) + " " + (e?.originalResponse?.getStatus?.() || e?.statusCode || ""))
+    ? new Error(`${f.name} (${(f.size / MB).toFixed(1)} MB) is bigger than your Supabase project accepts. The Free plan caps each file at 50 MB; on Pro, raise the global file size limit under Storage → Settings.`)
+    : e;
+  if (f.size <= 6 * MB) return sb.storage.from("media").upload(path, f, { contentType: f.type, upsert: false }).then(({ error }) => { if (error) throw tooBig(error); });
+  return sb.auth.getSession().then(({ data: { session } }) => new Promise((resolve, reject) => {
+    const up = new tus.Upload(f, {
+      endpoint: SUPABASE_URL.replace(/\.supabase\.co\/?$/, ".storage.supabase.co") + "/storage/v1/upload/resumable",
+      retryDelays: [0, 3000, 5000, 10000, 20000],
+      headers: { authorization: `Bearer ${session?.access_token}`, apikey: SUPABASE_ANON_KEY, "x-upsert": "false" },
+      uploadDataDuringCreation: true,
+      removeFingerprintOnSuccess: true,
+      metadata: { bucketName: "media", objectName: path, contentType: f.type, cacheControl: "3600" },
+      chunkSize: 6 * MB, // Supabase requires exactly 6 MB
+      onProgress: (sent, total) => onPct?.(Math.floor(sent / total * 100)),
+      onError: e => reject(tooBig(e)),
+      onSuccess: () => resolve(),
+    });
+    up.start();
+  }));
 }
 
 // Grab a still frame from a video so Claude can see what's in it (Claude reads images, not video).
@@ -136,8 +161,7 @@ $("#upForm").addEventListener("submit", async e => {
       const f = pending[i].f; st.textContent = `Uploading ${i + 1} of ${pending.length}…`;
       const ext = (f.name.split(".").pop() || "bin").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 5) || "bin";
       const path = `${b}/${new Date().toISOString().slice(0, 10)}/${uid()}.${ext}`;
-      const { error } = await sb.storage.from("media").upload(path, f, { contentType: f.type, upsert: false });
-      if (error) throw error;
+      await uploadMedia(path, f, pct => { st.textContent = `Uploading ${i + 1} of ${pending.length}… ${pct}%`; });
       const asset = { path, url: sb.storage.from("media").getPublicUrl(path).data.publicUrl, contentType: f.type, name: f.name, size: f.size };
       if (f.type.startsWith("video/")) {
         const frame = await posterFrame(f);
