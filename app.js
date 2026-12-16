@@ -86,7 +86,7 @@ function addFiles(list) {
 function renderSheet() {
   sheet.querySelectorAll(".frame").forEach(n => n.remove());
   $("#sheetEmpty").hidden = pending.length > 0;
-  sheet.insertAdjacentHTML("beforeend", pending.map((p, i) => `<div class="frame">${/^video/.test(p.f.type) ? `<video src="${p.url}" muted playsinline></video><span>Video</span>` : `<img src="${p.url}" alt="">`}<button type="button" data-rm="${i}" aria-label="Remove">×</button></div>`).join(""));
+  sheet.insertAdjacentHTML("beforeend", pending.map((p, i) => `<div class="frame">${/^video/.test(p.f.type) ? `<video src="${p.url}" muted playsinline></video><span>${p.f.size > ONLINE_MAX ? "From Mac" : "Video"}</span>` : `<img src="${p.url}" alt="">`}<button type="button" data-rm="${i}" aria-label="Remove">×</button></div>`).join(""));
 }
 $("#upBrand").addEventListener("change", renderStd);
 $("#upGoal").addEventListener("change", renderStd);
@@ -100,6 +100,11 @@ function renderStd() {
 // Supabase's resumable upload in 6 MB pieces, which survives a flaky connection and shows progress.
 // There's no size limit here: the only cap is the one the Supabase project itself allows.
 const MB = 1024 * 1024;
+// The Supabase Free plan refuses files over 50 MB. Bigger files stay on the Mac: the site sends only
+// their name, size and a still frame, and the Mac worker takes the file from its Content Studio folder.
+const ONLINE_MAX = 50 * MB;
+const waitingFile = u => /^Waiting for /.test(u.last_error || "");
+const MAC_FOLDER = "Content Studio folder in your Mac's home folder";
 function uploadMedia(path, f, onPct) {
   const tooBig = e => /maximum allowed size|too large|413/i.test(String(e?.message || e) + " " + (e?.originalResponse?.getStatus?.() || e?.statusCode || ""))
     ? new Error(`${f.name} (${(f.size / MB).toFixed(1)} MB) is bigger than your Supabase project accepts. The Free plan caps each file at 50 MB; on Pro, raise the global file size limit under Storage → Settings.`)
@@ -161,8 +166,11 @@ $("#upForm").addEventListener("submit", async e => {
       const f = pending[i].f; st.textContent = `Uploading ${i + 1} of ${pending.length}…`;
       const ext = (f.name.split(".").pop() || "bin").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 5) || "bin";
       const path = `${b}/${new Date().toISOString().slice(0, 10)}/${uid()}.${ext}`;
-      await uploadMedia(path, f, pct => { st.textContent = `Uploading ${i + 1} of ${pending.length}… ${pct}%`; });
-      const asset = { path, url: sb.storage.from("media").getPublicUrl(path).data.publicUrl, contentType: f.type, name: f.name, size: f.size };
+      const onMac = f.size > ONLINE_MAX;
+      if (!onMac) await uploadMedia(path, f, pct => { st.textContent = `Uploading ${i + 1} of ${pending.length}… ${pct}%`; });
+      // a file kept on the Mac has no url until the Mac worker finds it and puts a smaller copy online
+      const asset = onMac ? { path, url: "", local: true, contentType: f.type, name: f.name, size: f.size }
+        : { path, url: sb.storage.from("media").getPublicUrl(path).data.publicUrl, contentType: f.type, name: f.name, size: f.size };
       if (f.type.startsWith("video/")) {
         const frame = await posterFrame(f);
         if (frame) {
@@ -177,7 +185,9 @@ $("#upForm").addEventListener("submit", async e => {
     if (error) throw error;
     pending.forEach(p => URL.revokeObjectURL(p.url)); pending = []; renderSheet(); $("#upPrompt").value = "";
     await loadTable("uploads"); renderUploads();
-    if (!now) { st.textContent = ""; toast(macOnline() ? "Uploaded. Your Mac is drafting it now; it'll appear under Review." : "Uploaded. It's drafted as soon as your Mac is on."); }
+    const onMac = out.filter(a => a.local).map(a => `"${a.name}"`);
+    if (onMac.length) st.textContent = `Saved. ${onMac.join(", ")} ${onMac.length > 1 ? "are" : "is"} over 50 MB, so ${onMac.length > 1 ? "they stay" : "it stays"} on your Mac: put ${onMac.length > 1 ? "them" : "it"} in the ${MAC_FOLDER}. Your Mac drafts the post once ${onMac.length > 1 ? "they're" : "it's"} there.`;
+    else if (!now) { st.textContent = ""; toast(macOnline() ? "Uploaded. Your Mac is drafting it now; it'll appear under Review." : "Uploaded. It's drafted as soon as your Mac is on."); }
     else if (!macOnline()) st.textContent = "Saved. Your Mac is offline, so it'll be drafted as soon as your Mac is on and awake.";
     else {
       st.textContent = "Your Mac is writing the draft with Claude Code… usually about a minute.";
@@ -197,7 +207,7 @@ function renderUploads() {
   const l = S.uploads.filter(inBrand).slice(0, 12);
   $("#upList").innerHTML = l.length ? l.map(u => {
     const a = (u.assets || [])[0], n = (u.assets || []).length;
-    return `<div class="item">${a && !isVid(a) ? `<img class="thumb" src="${esc(safeUrl(a.url))}" alt="">` : `<div class="thumb"></div>`}<div><strong>${esc(bname(u.brand))}</strong> · ${n} file${n === 1 ? "" : "s"}<div class="note">${esc((u.prompt || "No brief").slice(0, 90))}</div></div>${u.last_error && u.status === "queued" ? `<div class="err">Last try failed: ${esc(u.last_error)}</div>` : ""}</div><span class="tag ${esc(u.status)}">${{ queued: u.last_error ? "Retrying soon" : macOnline() ? "Up next" : "Waiting for Mac", generating: "Writing…", drafted: "Drafted" }[u.status] || esc(u.status)}</span></div>`;
+    return `<div class="item">${a && !isVid(a) ? `<img class="thumb" src="${esc(safeUrl(a.url))}" alt="">` : `<div class="thumb"></div>`}<div><strong>${esc(bname(u.brand))}</strong> · ${n} file${n === 1 ? "" : "s"}<div class="note">${esc((u.prompt || "No brief").slice(0, 90))}</div></div>${u.last_error && u.status === "queued" ? (waitingFile(u) ? `<div class="note">${esc(u.last_error)}</div>` : `<div class="err">Last try failed: ${esc(u.last_error)}</div>`) : ""}</div><span class="tag ${esc(u.status)}">${{ queued: waitingFile(u) ? "Waiting for file" : u.last_error ? "Retrying soon" : macOnline() ? "Up next" : "Waiting for Mac", generating: "Writing…", drafted: "Drafted" }[u.status] || esc(u.status)}</span></div>`;
   }).join("") : `<p class="note">No batches yet.</p>`;
 }
 

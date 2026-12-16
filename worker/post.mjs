@@ -276,9 +276,14 @@ async function postTiktok(sb, d, mode, acct) {
   }
   let init;
   if (video) {
-    const res = await fetch(video.url);
-    if (!res.ok) throw new Error(`Couldn't download the video (HTTP ${res.status}).`);
-    const buf = Buffer.from(await res.arrayBuffer());
+    // a big video kept on this computer posts in full; the online copy is a smaller one for Instagram
+    let buf;
+    if (video.localPath && fs.existsSync(video.localPath)) buf = fs.readFileSync(video.localPath);
+    else {
+      const res = await fetch(video.url);
+      if (!res.ok) throw new Error(`Couldn't download the video (HTTP ${res.status}).`);
+      buf = Buffer.from(await res.arrayBuffer());
+    }
     // TikTok takes one piece up to 64 MB; bigger videos go in 10 MB pieces, the last one taking the remainder.
     const MB = 1024 * 1024, chunk = buf.length <= 64 * MB ? buf.length : 10 * MB, count = Math.floor(buf.length / chunk);
     const source_info = { source: "FILE_UPLOAD", video_size: buf.length, chunk_size: chunk, total_chunk_count: count };

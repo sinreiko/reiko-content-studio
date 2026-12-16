@@ -34,6 +34,12 @@ const MAX_IMAGES = 12;
 const IMAGE_TYPES = { "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp" };
 
 const HOME_DIR = path.join(os.homedir(), ".content-studio");
+// Files over 50 MB (the Supabase Free plan's cap) never go online in full: you put them here, the
+// worker keeps the full file in "Used" (TikTok posts it from there) and puts a copy under 50 MB online.
+const LOCAL_DIR = process.env.STUDIO_LOCAL_DIR || path.join(os.homedir(), "Content Studio");
+const USED_DIR = path.join(LOCAL_DIR, "Used");
+const ONLINE_MAX = 50 * 1024 * 1024;
+const ONLINE_TARGET = 44 * 1024 * 1024; // aim below the cap: a single-pass encode can overshoot a little
 const SESSION_FILE = path.join(HOME_DIR, "session.json");
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
@@ -683,18 +689,122 @@ async function scheduleUnscheduled() {
 
 // ---------- write a first draft from an upload ----------
 const draftPrompt = (brand, u, list) => `${formatGuide(u.format, brand)}\n\n${brandBlock(brand)}\n\nOwner's brief for this batch:\n${u.prompt || "(no brief - work from the media)"}\n\nFormat chosen by the owner: ${u.format === "auto" ? "let Claude choose" : u.format}\n\nMedia (files are in the current folder):\n${list}\n\nWrite the post.`;
+// ---------- big files kept on this computer ----------
+// Find each asset the site marked `local` in LOCAL_DIR (matched by name, and by size when several
+// match), move it to Used/, and put a copy under 50 MB online in its place. Throws "Waiting for ..."
+// while a file isn't there yet; the upload then stays queued and is checked again every 10 seconds.
+function findLocal(a) {
+  const hits = [];
+  const walk = (dir, depth) => {
+    let ents = [];
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) { if (depth < 3 && p !== USED_DIR && !e.name.startsWith(".")) walk(p, depth + 1); }
+      else if (e.isFile() && e.name.normalize("NFC") === String(a.name || "").normalize("NFC")) hits.push(p);
+    }
+  };
+  walk(LOCAL_DIR, 0);
+  return hits.find((p) => fs.statSync(p).size === a.size) || hits[0] || null;
+}
+const missingLocal = (assets) => (assets || []).filter((a) => a.local && !a.url && !findLocal(a));
+const waitingText = (miss) => `Waiting for ${miss.map((a) => `"${a.name}"`).join(", ")} in the Content Studio folder on your Mac (${LOCAL_DIR}).`;
+
+let ffmpegBin;
+async function ffmpegPath() {
+  if (ffmpegBin !== undefined) return ffmpegBin;
+  const works = (bin) => new Promise((res) => { const p = spawn(bin, ["-version"], { stdio: "ignore" }); p.on("error", () => res(false)); p.on("close", (c) => res(c === 0)); });
+  for (const bin of [process.env.FFMPEG_BIN, "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "ffmpeg"].filter(Boolean)) if (await works(bin)) return (ffmpegBin = bin);
+  try { const m = await import("ffmpeg-static"); if (m.default && (await works(m.default))) return (ffmpegBin = m.default); } catch {}
+  return (ffmpegBin = null);
+}
+function runFfmpeg(bin, args) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(bin, ["-hide_banner", ...args], { stdio: ["ignore", "ignore", "pipe"] });
+    let err = "";
+    p.stderr.on("data", (d) => { err = (err + d).slice(-20000); });
+    p.on("error", reject);
+    p.on("close", (code) => resolve({ code, err }));
+  });
+}
+// A copy under 50 MB, at most 1080 px on its short side (what Instagram shows anyway), H.264 + AAC.
+async function onlineVideoCopy(src, out) {
+  const bin = await ffmpegPath();
+  if (!bin) throw new Error("ffmpeg isn't installed on this computer, so a big video can't be shrunk for Instagram. Run: npm install ffmpeg-static (in the worker folder) and restart the worker.");
+  const probe = await runFfmpeg(bin, ["-i", src]);
+  const m = probe.err.match(/Duration: (\d+):(\d+):([\d.]+)/);
+  const secs = m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : 0;
+  if (!(secs > 0)) throw new Error(`couldn't read the length of ${path.basename(src)}`);
+  let kbps = Math.min(8000, Math.floor((ONLINE_TARGET * 8) / 1000 / secs) - 128);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (kbps < 300) throw new Error(`${path.basename(src)} is too long to fit under 50 MB at a watchable quality (${Math.round(secs)} s).`);
+    const r = await runFfmpeg(bin, ["-y", "-i", src, "-map", "0:v:0", "-map", "0:a:0?",
+      "-vf", "scale='if(gt(iw,ih),-2,min(1080,iw))':'if(gt(iw,ih),min(1080,ih),-2)'",
+      "-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", "-b:v", `${kbps}k`, "-maxrate", `${Math.round(kbps * 1.4)}k`, "-bufsize", `${kbps * 2}k`,
+      "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out]);
+    if (r.code !== 0) throw new Error(`ffmpeg couldn't convert ${path.basename(src)}: ${r.err.trim().split("\n").pop()}`);
+    if (fs.statSync(out).size <= ONLINE_MAX - 512 * 1024) return;
+    kbps = Math.floor(kbps * 0.8);
+  }
+  throw new Error(`couldn't get ${path.basename(src)} under 50 MB`);
+}
+async function bringInLocal(brandId, assets) {
+  if (!assets.some((a) => a.local && !a.url)) return null;
+  const miss = missingLocal(assets);
+  if (miss.length) throw new Error(waitingText(miss));
+  const next = [...assets];
+  for (const [i, a] of assets.entries()) {
+    if (!a.local || a.url) continue;
+    const found = findLocal(a);
+    const keepDir = path.join(USED_DIR, brandId);
+    fs.mkdirSync(keepDir, { recursive: true });
+    const kept = path.join(keepDir, `${new Date().toISOString().slice(0, 10)} ${crypto.randomUUID().slice(0, 8)} ${path.basename(found)}`);
+    fs.renameSync(found, kept);
+    let buf, contentType, p;
+    try {
+      if ((a.contentType || "").startsWith("video/")) {
+        const tmp = path.join(os.tmpdir(), `content-studio-${crypto.randomUUID()}.mp4`);
+        try { await onlineVideoCopy(kept, tmp); buf = fs.readFileSync(tmp); } finally { fs.rmSync(tmp, { force: true }); }
+        contentType = "video/mp4"; p = a.path.replace(/\.[^.\/]+$/, "") + `-${crypto.randomUUID().slice(0, 8)}.mp4`;
+      } else {
+        buf = await sharp(kept).rotate().resize(4096, 4096, { fit: "inside", withoutEnlargement: true }).jpeg({ quality: 90 }).toBuffer();
+        contentType = "image/jpeg"; p = a.path.replace(/\.[^.\/]+$/, "") + `-${crypto.randomUUID().slice(0, 8)}.jpg`;
+      }
+      const { error } = await sb.storage.from(MEDIA_BUCKET).upload(p, buf, { contentType, upsert: false });
+      if (error) throw error;
+    } catch (e) { fs.renameSync(kept, found); throw e; } // put it back, so the next try finds it
+    next[i] = { ...a, path: p, url: sb.storage.from(MEDIA_BUCKET).getPublicUrl(p).data.publicUrl, contentType, size: buf.length, localPath: kept, fullSize: a.size };
+    log(`  took ${a.name} from the Content Studio folder (${(a.size / 1048576).toFixed(1)} MB), online copy ${(buf.length / 1048576).toFixed(1)} MB`);
+  }
+  return next;
+}
+
 async function draftUpload(id) {
+  // a big file still missing from the folder: say so on the upload (once) and leave it queued
+  const { data: peek } = await sb.from("uploads").select("assets,last_error,status").eq("id", id).maybeSingle();
+  const miss = missingLocal(peek?.assets);
+  if (peek?.status === "queued" && miss.length) {
+    const text = waitingText(miss);
+    if (peek.last_error !== text) await sb.from("uploads").update({ last_error: text }).eq("id", id).eq("status", "queued");
+    return false;
+  }
   const { data: u, error } = await sb.from("uploads")
     .update({ status: "generating", claimed_at: new Date().toISOString(), last_error: null })
     .eq("id", id).or(`status.eq.queued,and(status.eq.generating,claimed_at.lt.${staleBefore()})`)
     .select("*").maybeSingle();
   if (error) throw error;
-  if (!u) return; // someone else has it, or it's done
+  if (!u) return false; // someone else has it, or it's done
   await heartbeat(`Drafting a ${u.brand} post`);
   try {
     const { data: brand, error: bErr } = await sb.from("brands").select("*").eq("id", u.brand).single();
     if (bErr) throw bErr;
-    const assets = u.assets || [];
+    let assets = u.assets || [];
+    const brought = await bringInLocal(u.brand, assets);
+    if (brought) {
+      assets = brought;
+      const { error: aErr } = await sb.from("uploads").update({ assets }).eq("id", u.id);
+      if (aErr) throw aErr;
+    }
     const out = await withTempDir(async (dir) => {
       const list = await fetchMedia(assets, dir);
       const o = await runClaude(draftPrompt(brand, u, list), dir);
@@ -748,8 +858,10 @@ async function draftUpload(id) {
   } catch (e) {
     log(`  upload ${u.id} failed: ${errText(e)}`);
     // back to the queue; priority "queue" so a failing item doesn't retry every 10 seconds
-    await sb.from("uploads").update({ status: "queued", priority: "queue", claimed_at: null, last_error: errText(e) }).eq("id", u.id);
+    const waiting = /^Waiting for /.test(errText(e)); // a file vanished between the check and the claim
+    await sb.from("uploads").update({ status: "queued", ...(waiting ? {} : { priority: "queue" }), claimed_at: null, last_error: errText(e) }).eq("id", u.id);
   }
+  return true;
 }
 
 // ---------- rewrite a draft from its comments ----------
@@ -1060,10 +1172,13 @@ async function findWork(onlyNow) {
   let up = sb.from("uploads").select("id").or(`status.eq.queued,and(status.eq.generating,claimed_at.lt.${stale})`).order("created_at").limit(20);
   let dr = sb.from("drafts").select("id").or(`status.eq.changes,and(status.eq.rewriting,claimed_at.lt.${stale})`).order("updated_at").limit(20);
   if (onlyNow) { up = up.eq("priority", "now"); dr = dr.eq("priority", "now"); }
-  const [u, d] = await Promise.all([up, dr]);
+  // uploads waiting for a big file in the Content Studio folder are checked on every poll
+  const wait = onlyNow ? sb.from("uploads").select("id").eq("status", "queued").like("last_error", "Waiting for %").limit(20) : null;
+  const [u, d, w] = await Promise.all([up, dr, wait]);
   if (u.error) throw u.error;
   if (d.error) throw d.error;
-  return { uploads: u.data.map((r) => r.id), drafts: d.data.map((r) => r.id) };
+  const uploads = u.data.map((r) => r.id);
+  return { uploads, drafts: d.data.map((r) => r.id), waiting: w && !w.error ? w.data.map((r) => r.id).filter((id) => !uploads.includes(id)) : [] };
 }
 
 let busy = false;
@@ -1077,6 +1192,7 @@ async function processWaiting(onlyNow) {
     if (w.uploads.length + w.drafts.length) log(`${onlyNow ? "now" : "queue"}: ${w.uploads.length} upload(s), ${w.drafts.length} rewrite(s)`);
     for (const id of w.drafts) await reviseDraft(id);   // rewrites first: you're waiting on those
     for (const id of w.uploads) await draftUpload(id);
+    for (const id of w.waiting) if (await draftUpload(id)) did = true; // quiet until the file turns up
     if (did || !onlyNow) await scheduleUnscheduled(); // drafts made elsewhere (e.g. on the site) get a time too
   } catch (e) { log("couldn't check for work:", errText(e)); }
   finally { busy = false; if (did) await heartbeat("Idle"); }
@@ -1194,6 +1310,7 @@ if (cmd === "login") {
 } else if (cmd === "run") {
   const s = await requireSession();
   log(`Content Studio worker started as ${s.user.email}`);
+  fs.mkdirSync(LOCAL_DIR, { recursive: true }); // where big files (over 50 MB) go
   await heartbeat("Idle");
   await processWaiting(false);
   let lastQueue = Date.now(), lastBeat = Date.now(), lastPost = 0, lastTokenCare = 0;
