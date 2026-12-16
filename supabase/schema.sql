@@ -119,8 +119,8 @@ end $$;
 -- Public bucket: Instagram must be able to download media by URL to publish it.
 -- File names are random, but anyone with a link can view that file.
 insert into storage.buckets (id, name, public, file_size_limit)
-values ('media', 'media', true, 52428800)
-on conflict (id) do update set public = true;
+values ('media', 'media', true, null)  -- no bucket cap: only the project's global limit applies
+on conflict (id) do update set public = true, file_size_limit = null;
 
 drop policy if exists studio_media_insert on storage.objects;
 create policy studio_media_insert on storage.objects for insert to authenticated

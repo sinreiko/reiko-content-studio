@@ -1,8 +1,8 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm";
+import * as tus from "https://cdn.jsdelivr.net/npm/tus-js-client@4.3.1/+esm";
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from "./config.js";
 
 const BRANDS = [{ id: "hypebaysg", name: "HypebaySG", c: "var(--hb)" }, { id: "dopamuse", name: "Dopamuse", c: "var(--dm)" }];
-const MAX_BYTES = 50 * 1024 * 1024;
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const bname = id => BRANDS.find(b => b.id === id)?.name || id;
@@ -79,7 +79,6 @@ sheet.addEventListener("drop", e => addFiles(e.dataTransfer.files));
 function addFiles(list) {
   for (const f of list) {
     if (!/^(image|video)\//.test(f.type)) continue;
-    if (f.size > MAX_BYTES) { toast(f.name + " is over 50 MB"); continue; }
     pending.push({ f, url: URL.createObjectURL(f) });
   }
   renderSheet();
@@ -87,7 +86,7 @@ function addFiles(list) {
 function renderSheet() {
   sheet.querySelectorAll(".frame").forEach(n => n.remove());
   $("#sheetEmpty").hidden = pending.length > 0;
-  sheet.insertAdjacentHTML("beforeend", pending.map((p, i) => `<div class="frame">${/^video/.test(p.f.type) ? `<video src="${p.url}" muted playsinline></video><span>Video</span>` : `<img src="${p.url}" alt="">`}<button type="button" data-rm="${i}" aria-label="Remove">×</button></div>`).join(""));
+  sheet.insertAdjacentHTML("beforeend", pending.map((p, i) => `<div class="frame">${/^video/.test(p.f.type) ? `<video src="${p.url}" muted playsinline></video><span>${p.f.size > ONLINE_MAX ? "From Mac" : "Video"}</span>` : `<img src="${p.url}" alt="">`}<button type="button" data-rm="${i}" aria-label="Remove">×</button></div>`).join(""));
 }
 $("#upBrand").addEventListener("change", renderStd);
 $("#upGoal").addEventListener("change", renderStd);
@@ -95,6 +94,37 @@ function renderStd() {
   const c = S.brands[$("#upBrand").value] || {}, f = $("#upGoal").value;
   $("#stdPreview").textContent = c.standard_prompt || "No standard prompt yet. Set one under Brand setup.";
   $("#fmtPreview").textContent = f === "auto" ? "Claude picks the format, then follows that format's prompt from Brand setup." : (c[`prompt_${f}`] || "").trim() || "No prompt saved for this format yet, so the built-in one is used. See Brand setup.";
+}
+
+// Upload one file to the media bucket. Small files go in one request; bigger ones (videos) use
+// Supabase's resumable upload in 6 MB pieces, which survives a flaky connection and shows progress.
+// There's no size limit here: the only cap is the one the Supabase project itself allows.
+const MB = 1024 * 1024;
+// The Supabase Free plan refuses files over 50 MB. Bigger files stay on the Mac: the site sends only
+// their name, size and a still frame, and the Mac worker takes the file from its Content Studio folder.
+const ONLINE_MAX = 50 * MB;
+const waitingFile = u => /^Waiting for /.test(u.last_error || "");
+const MAC_FOLDER = "Content Studio folder in your Mac's home folder";
+function uploadMedia(path, f, onPct) {
+  const tooBig = e => /maximum allowed size|too large|413/i.test(String(e?.message || e) + " " + (e?.originalResponse?.getStatus?.() || e?.statusCode || ""))
+    ? new Error(`${f.name} (${(f.size / MB).toFixed(1)} MB) is bigger than your Supabase project accepts. The Free plan caps each file at 50 MB; on Pro, raise the global file size limit under Storage → Settings.`)
+    : e;
+  if (f.size <= 6 * MB) return sb.storage.from("media").upload(path, f, { contentType: f.type, upsert: false }).then(({ error }) => { if (error) throw tooBig(error); });
+  return sb.auth.getSession().then(({ data: { session } }) => new Promise((resolve, reject) => {
+    const up = new tus.Upload(f, {
+      endpoint: SUPABASE_URL.replace(/\.supabase\.co\/?$/, ".storage.supabase.co") + "/storage/v1/upload/resumable",
+      retryDelays: [0, 3000, 5000, 10000, 20000],
+      headers: { authorization: `Bearer ${session?.access_token}`, apikey: SUPABASE_ANON_KEY, "x-upsert": "false" },
+      uploadDataDuringCreation: true,
+      removeFingerprintOnSuccess: true,
+      metadata: { bucketName: "media", objectName: path, contentType: f.type, cacheControl: "3600" },
+      chunkSize: 6 * MB, // Supabase requires exactly 6 MB
+      onProgress: (sent, total) => onPct?.(Math.floor(sent / total * 100)),
+      onError: e => reject(tooBig(e)),
+      onSuccess: () => resolve(),
+    });
+    up.start();
+  }));
 }
 
 // Grab a still frame from a video so Claude can see what's in it (Claude reads images, not video).
@@ -136,9 +166,11 @@ $("#upForm").addEventListener("submit", async e => {
       const f = pending[i].f; st.textContent = `Uploading ${i + 1} of ${pending.length}…`;
       const ext = (f.name.split(".").pop() || "bin").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 5) || "bin";
       const path = `${b}/${new Date().toISOString().slice(0, 10)}/${uid()}.${ext}`;
-      const { error } = await sb.storage.from("media").upload(path, f, { contentType: f.type, upsert: false });
-      if (error) throw error;
-      const asset = { path, url: sb.storage.from("media").getPublicUrl(path).data.publicUrl, contentType: f.type, name: f.name, size: f.size };
+      const onMac = f.size > ONLINE_MAX;
+      if (!onMac) await uploadMedia(path, f, pct => { st.textContent = `Uploading ${i + 1} of ${pending.length}… ${pct}%`; });
+      // a file kept on the Mac has no url until the Mac worker finds it and puts a smaller copy online
+      const asset = onMac ? { path, url: "", local: true, contentType: f.type, name: f.name, size: f.size }
+        : { path, url: sb.storage.from("media").getPublicUrl(path).data.publicUrl, contentType: f.type, name: f.name, size: f.size };
       if (f.type.startsWith("video/")) {
         const frame = await posterFrame(f);
         if (frame) {
@@ -153,7 +185,9 @@ $("#upForm").addEventListener("submit", async e => {
     if (error) throw error;
     pending.forEach(p => URL.revokeObjectURL(p.url)); pending = []; renderSheet(); $("#upPrompt").value = "";
     await loadTable("uploads"); renderUploads();
-    if (!now) { st.textContent = ""; toast(macOnline() ? "Uploaded. Your Mac is drafting it now; it'll appear under Review." : "Uploaded. It's drafted as soon as your Mac is on."); }
+    const onMac = out.filter(a => a.local).map(a => `"${a.name}"`);
+    if (onMac.length) st.textContent = `Saved. ${onMac.join(", ")} ${onMac.length > 1 ? "are" : "is"} over 50 MB, so ${onMac.length > 1 ? "they stay" : "it stays"} on your Mac: put ${onMac.length > 1 ? "them" : "it"} in the ${MAC_FOLDER}. Your Mac drafts the post once ${onMac.length > 1 ? "they're" : "it's"} there.`;
+    else if (!now) { st.textContent = ""; toast(macOnline() ? "Uploaded. Your Mac is drafting it now; it'll appear under Review." : "Uploaded. It's drafted as soon as your Mac is on."); }
     else if (!macOnline()) st.textContent = "Saved. Your Mac is offline, so it'll be drafted as soon as your Mac is on and awake.";
     else {
       st.textContent = "Your Mac is writing the draft with Claude Code… usually about a minute.";
@@ -173,7 +207,7 @@ function renderUploads() {
   const l = S.uploads.filter(inBrand).slice(0, 12);
   $("#upList").innerHTML = l.length ? l.map(u => {
     const a = (u.assets || [])[0], n = (u.assets || []).length;
-    return `<div class="item">${a && !isVid(a) ? `<img class="thumb" src="${esc(safeUrl(a.url))}" alt="">` : `<div class="thumb"></div>`}<div><strong>${esc(bname(u.brand))}</strong> · ${n} file${n === 1 ? "" : "s"}<div class="note">${esc((u.prompt || "No brief").slice(0, 90))}</div></div>${u.last_error && u.status === "queued" ? `<div class="err">Last try failed: ${esc(u.last_error)}</div>` : ""}</div><span class="tag ${esc(u.status)}">${{ queued: u.last_error ? "Retrying soon" : macOnline() ? "Up next" : "Waiting for Mac", generating: "Writing…", drafted: "Drafted" }[u.status] || esc(u.status)}</span></div>`;
+    return `<div class="item">${a && !isVid(a) ? `<img class="thumb" src="${esc(safeUrl(a.url))}" alt="">` : `<div class="thumb"></div>`}<div><strong>${esc(bname(u.brand))}</strong> · ${n} file${n === 1 ? "" : "s"}<div class="note">${esc((u.prompt || "No brief").slice(0, 90))}</div></div>${u.last_error && u.status === "queued" ? (waitingFile(u) ? `<div class="note">${esc(u.last_error)}</div>` : `<div class="err">Last try failed: ${esc(u.last_error)}</div>`) : ""}</div><span class="tag ${esc(u.status)}">${{ queued: waitingFile(u) ? "Waiting for file" : u.last_error ? "Retrying soon" : macOnline() ? "Up next" : "Waiting for Mac", generating: "Writing…", drafted: "Drafted" }[u.status] || esc(u.status)}</span></div>`;
   }).join("") : `<p class="note">No batches yet.</p>`;
 }
 
