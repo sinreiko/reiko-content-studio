@@ -955,9 +955,21 @@ async function noteOnce(d, msg) {
   await sb.from("drafts").update({ last_error: msg }).eq("id", d.id);
 }
 
+// Who posts: studio_settings.poster is 'mac' or 'cloud' (Supabase's post-due function). Only one ever posts.
+let posterCache = { at: 0, value: "mac" };
+async function posterIsCloud() {
+  if (Date.now() - posterCache.at < 30_000) return posterCache.value === "cloud";
+  const { data, error } = await sb.from("studio_settings").select("value").eq("key", "poster").maybeSingle();
+  // can't tell (table missing, network): don't post, unless the setting has never existed
+  const value = error ? (/studio_settings/.test(error.message) && /does not exist|schema cache/.test(error.message) ? "mac" : "unknown") : data?.value || "mac";
+  posterCache = { at: Date.now(), value };
+  return value !== "mac";
+}
+
 let posting = false;
 async function postDue() {
   if (posting) return;
+  if (await posterIsCloud()) return;   // Supabase posts; the Mac only gets the photos ready (prepareApproved)
   posting = true;
   try {
     const now = Date.now();
@@ -1028,6 +1040,7 @@ async function postDue() {
 
 // Keep tokens alive: refresh Instagram-login tokens weekly; warn about Facebook-login ones near expiry.
 async function igTokenCare() {
+  if (await posterIsCloud()) return;   // the cloud keeps its own copy of the tokens fresh
   const cfg = igConfig();
   let changed = false;
   for (const [brandId, a] of Object.entries(cfg)) {
@@ -1054,6 +1067,34 @@ async function igTokenCare() {
   if (changed) saveIgConfig(cfg);
 }
 
+// When Supabase posts, it can't edit photos. Edit approved drafts' photos here as soon as they're
+// approved, so the cloud has the right shapes ready at posting time (it waits for this otherwise).
+const prepTried = new Map();   // draft id + assets -> when we last tried, so a failing edit isn't retried every 10 s
+async function prepareApproved() {
+  if (!(await posterIsCloud())) return;
+  const { data, error } = await sb.from("drafts").select("*").eq("status", "approved");
+  if (error) { log("couldn't check approved drafts:", errText(error)); return; }
+  for (const d of data || []) {
+    if (d.platforms && d.platforms.instagram === false) continue;
+    const media = (d.assets || []).filter((a) => !a.skipped && /^https:\/\//.test(a.url || "") && (isVideo(a) || (a.contentType || "").startsWith("image/"))).slice(0, 10);
+    if (!media.length) continue;
+    const key = d.id + JSON.stringify(media.map((a) => a.url));
+    if (Date.now() - (prepTried.get(key) || 0) < 10 * 60_000) continue;
+    prepTried.set(key, Date.now());
+    try {
+      const e = await editDraftPhotos(d.brand, media, d.format, { posting: true });   // returns at once if they're already right
+      if (!e.edited) continue;
+      // put the edited ones back in place of the originals, keeping everything else as it was
+      const byUrl = new Map(media.map((a, i) => [a.url, e.assets[i]]));
+      const assets = (d.assets || []).map((a) => byUrl.get(a.url) || a);
+      const ts = new Date().toISOString();
+      const { error: uErr } = await sb.from("drafts").update({ assets, updated_at: ts, last_error: null }).eq("id", d.id).eq("status", "approved");
+      if (uErr) throw uErr;
+      log(`  got ${e.edited} photo(s) ready for posting on draft ${d.id}`);
+    } catch (err) { log(`  couldn't get draft ${d.id}'s photos ready: ${errText(err)}`); }
+  }
+}
+
 // ---------- finding work ----------
 async function findWork(onlyNow) {
   const stale = staleBefore();
@@ -1078,6 +1119,7 @@ async function processWaiting(onlyNow) {
     for (const id of w.drafts) await reviseDraft(id);   // rewrites first: you're waiting on those
     for (const id of w.uploads) await draftUpload(id);
     if (did || !onlyNow) await scheduleUnscheduled(); // drafts made elsewhere (e.g. on the site) get a time too
+    await prepareApproved();
   } catch (e) { log("couldn't check for work:", errText(e)); }
   finally { busy = false; if (did) await heartbeat("Idle"); }
 }
@@ -1146,6 +1188,20 @@ if (cmd === "login") {
     const plan = await igPlan(d, true);
     console.log(JSON.stringify({ brand: d.brand, status: d.status, scheduled_for: d.scheduled_for, would_post: plan, caption_chars: (d.ig_caption || "").length }, null, 2));
   }
+  process.exit(0);
+} else if (cmd === "ig-to-cloud") {
+  // node studio-worker.mjs ig-to-cloud   copy the Instagram tokens to Supabase, so the cloud can post (prints no tokens)
+  await requireSession();
+  const cfg = igConfig();
+  let n = 0;
+  for (const [brandId, a] of Object.entries(cfg)) {
+    if (!a?.account_id || !a?.token) { console.log(`${brandId}: skipped (account_id or token missing)`); continue; }
+    const { error } = await sb.rpc("save_instagram_account", { p_brand: brandId, p_account_id: String(a.account_id), p_token: a.token, p_refreshed_at: a.refreshed_at || null, p_expires_at: a.expires_at || null });
+    if (error) { console.log(`${brandId}: couldn't copy: ${error.message}`); continue; }
+    console.log(`${brandId}: copied to Supabase`); n++;
+  }
+  const { data } = await sb.rpc("instagram_cloud_status");
+  console.log(`${n} copied. Supabase now has: ${(data || []).map((r) => r.brand).join(", ") || "none"}`);
   process.exit(0);
 } else if (cmd === "draft-preview") {
   // node studio-worker.mjs draft-preview UPLOAD_ID [format]   run the drafting step and print Claude's answer; saves nothing
