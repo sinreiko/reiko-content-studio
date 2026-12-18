@@ -21,8 +21,10 @@ const lset = (k, v) => { try { localStorage.setItem(k, v); } catch { } };
 const banner = m => { $("#offline").textContent = m || ""; $("#offline").hidden = !m; };
 
 let brand = lget("cs-brand") || "all", revStatus = "review", adStatus = "review", me = "You", pending = [];
-const S = { brands: {}, uploads: [], drafts: [], ads: [], worker: null };
+const S = { brands: {}, uploads: [], drafts: [], ads: [], worker: null, cloud: null, poster: "mac" };
 // The Mac worker checks in every minute; treat it as offline after 3 minutes of silence.
+// Supabase posts (studio_settings.poster = "cloud") and its timer has run in the last 3 minutes
+const cloudPosts = () => S.poster === "cloud" && !!S.cloud?.last_seen && Date.now() - new Date(S.cloud.last_seen).getTime() < 180_000;
 const macOnline = () => !!S.worker?.last_seen && Date.now() - new Date(S.worker.last_seen).getTime() < 180_000;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -200,7 +202,7 @@ function draftCard(d) {
     ${d.last_error && d.status === "changes" ? `<p class="err">Last rewrite failed: ${esc(d.last_error)}</p>` : ""}
     ${d.status === "posting" ? `<p><span class="tag rewriting">Your Mac is posting this…</span></p>` : ""}
     ${d.last_error && d.status === "approved" ? `<p class="err">Posting problem: ${esc(d.last_error)}</p>` : ""}
-    ${d.status === "approved" && !d.last_error ? `<p class="note">${manual ? "This brand is set to hold approved posts: post it yourself, then press Mark as posted." : d.scheduled_for && new Date(d.scheduled_for) > new Date() ? "Your Mac posts it on " + esc(new Date(d.scheduled_for).toLocaleString()) + "." : macOnline() ? "Your Mac is about to post it." : "Posts as soon as your Mac is on."}</p>` : ""}
+    ${d.status === "approved" && !d.last_error ? `<p class="note">${manual ? "This brand is set to hold approved posts: post it yourself, then press Mark as posted." : d.scheduled_for && new Date(d.scheduled_for) > new Date() ? (cloudPosts() ? "Posts automatically on " : "Your Mac posts it on ") + esc(new Date(d.scheduled_for).toLocaleString()) + "." : cloudPosts() ? "Posting now." : macOnline() ? "Your Mac is about to post it." : "Posts as soon as your Mac is on."}</p>` : ""}
     ${d.post_result ? `<p class="note">${linkify(d.post_result)}</p>` : ""}</div>
   <div><h3>${esc(d.title || "Untitled draft")}</h3>
     <label>Instagram caption</label><textarea data-f="ig_caption" rows="6" ${ro ? "readonly" : ""}>${esc(d.ig_caption)}</textarea>
@@ -239,7 +241,7 @@ $("#drafts").addEventListener("click", async e => {
   else if (act === "changes") toast(macOnline() ? "Sent back. Your Mac is rewriting it now." : "Sent back. It's rewritten once your Mac is on.");
   else if (act === "approved" || act === "retrypost") {
     const manual = (S.brands[d.brand] || {}).mode === "manual", later = upd.scheduled_for && new Date(upd.scheduled_for) > new Date();
-    toast(manual ? "Approved. This brand holds posts for you to post by hand." : later ? "Approved. Your Mac posts it at the scheduled time." : macOnline() ? "Approved. Your Mac is posting it now." : "Approved. It posts as soon as your Mac is on.");
+    toast(manual ? "Approved. This brand holds posts for you to post by hand." : later ? (cloudPosts() ? "Approved. It posts automatically at the scheduled time, even with the Mac off." : "Approved. Your Mac posts it at the scheduled time.") : cloudPosts() ? "Approved. Posting it now." : macOnline() ? "Approved. Your Mac is posting it now." : "Approved. It posts as soon as your Mac is on.");
   }
   else toast({ posted: "Marked as posted.", rejected: "Rejected.", save: "Saved." }[act]);
   await loadTable("drafts"); renderDrafts(); renderAds();
@@ -328,13 +330,16 @@ const Q = {
   uploads: () => sb.from("uploads").select("*").order("created_at", { ascending: false }).limit(200),
   drafts: () => sb.from("drafts").select("*").order("updated_at", { ascending: false }).limit(300),
   adtests: () => sb.from("adtests").select("*").order("updated_at", { ascending: false }).limit(200),
-  worker_status: () => sb.from("worker_status").select("*").eq("id", "mac").maybeSingle()
+  worker_status: () => sb.from("worker_status").select("*").in("id", ["mac", "cloud"]),
+  studio_settings: () => sb.from("studio_settings").select("*")
 };
 async function loadTable(t) {
-  const { data, error } = await Q[t]();
+  let { data, error } = await Q[t]();
+  if (error && t === "studio_settings") { data = []; error = null; }   // before step 6 is set up: the Mac posts
   if (error) throw error;
   if (t === "brands") { S.brands = {}; data.forEach(r => S.brands[r.id] = r); }
-  else if (t === "worker_status") S.worker = data;
+  else if (t === "worker_status") { S.worker = data.find(r => r.id === "mac") || null; S.cloud = data.find(r => r.id === "cloud") || null; }
+  else if (t === "studio_settings") S.poster = data.find(r => r.key === "poster")?.value || "mac";
   else S[t === "adtests" ? "ads" : t] = data;
 }
 let liveTimer;
