@@ -1,7 +1,8 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm";
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from "./config.js";
 
-const BRANDS = [{ id: "hypebaysg", name: "HypebaySG", c: "var(--hb)" }, { id: "dopamuse", name: "Dopamuse", c: "var(--dm)" }];
+const BRANDS = [{ id: "hypebaysg", name: "HypebaySG", c: "var(--hb)", filter: true }, { id: "dopamuse", name: "Dopamuse", c: "var(--dm)" }];
+const hasFilter = id => !!BRANDS.find(b => b.id === id)?.filter; // brands with a photo look in the worker (BRAND_TONE / ADOBE_LOOK)
 const MAX_BYTES = 50 * 1024 * 1024;
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -93,6 +94,7 @@ $("#upBrand").addEventListener("change", renderStd);
 $("#upGoal").addEventListener("change", renderStd);
 function renderStd() {
   const c = S.brands[$("#upBrand").value] || {}, f = $("#upGoal").value;
+  $("#filterRow").hidden = !hasFilter($("#upBrand").value);
   $("#stdPreview").textContent = c.standard_prompt || "No standard prompt yet. Set one under Brand setup.";
   $("#fmtPreview").textContent = f === "auto" ? "Claude picks the format, then follows that format's prompt from Brand setup." : (c[`prompt_${f}`] || "").trim() || "No prompt saved for this format yet, so the built-in one is used. See Brand setup.";
 }
@@ -130,7 +132,7 @@ $("#upForm").addEventListener("submit", async e => {
   if (!pending.length) return toast("Add at least one photo or video");
   const now = e.submitter?.value === "now";
   const btns = [$("#upBtn"), $("#genBtn")], st = $("#upStatus"); btns.forEach(b => b.disabled = true);
-  const b = $("#upBrand").value, out = [];
+  const b = $("#upBrand").value, out = [], noFilter = hasFilter(b) && !$("#upFilter").checked;
   try {
     for (let i = 0; i < pending.length; i++) {
       const f = pending[i].f; st.textContent = `Uploading ${i + 1} of ${pending.length}…`;
@@ -139,6 +141,7 @@ $("#upForm").addEventListener("submit", async e => {
       const { error } = await sb.storage.from("media").upload(path, f, { contentType: f.type, upsert: false });
       if (error) throw error;
       const asset = { path, url: sb.storage.from("media").getPublicUrl(path).data.publicUrl, contentType: f.type, name: f.name, size: f.size };
+      if (noFilter && f.type.startsWith("image/")) asset.filter = false; // the worker then leaves the colours alone
       if (f.type.startsWith("video/")) {
         const frame = await posterFrame(f);
         if (frame) {
@@ -173,7 +176,7 @@ function renderUploads() {
   const l = S.uploads.filter(inBrand).slice(0, 12);
   $("#upList").innerHTML = l.length ? l.map(u => {
     const a = (u.assets || [])[0], n = (u.assets || []).length;
-    return `<div class="item">${a && !isVid(a) ? `<img class="thumb" src="${esc(safeUrl(a.url))}" alt="">` : `<div class="thumb"></div>`}<div><strong>${esc(bname(u.brand))}</strong> · ${n} file${n === 1 ? "" : "s"}<div class="note">${esc((u.prompt || "No brief").slice(0, 90))}</div></div>${u.last_error && u.status === "queued" ? `<div class="err">Last try failed: ${esc(u.last_error)}</div>` : ""}</div><span class="tag ${esc(u.status)}">${{ queued: u.last_error ? "Retrying soon" : macOnline() ? "Up next" : "Waiting for Mac", generating: "Writing…", drafted: "Drafted" }[u.status] || esc(u.status)}</span></div>`;
+    return `<div class="item">${a && !isVid(a) ? `<img class="thumb" src="${esc(safeUrl(a.url))}" alt="">` : `<div class="thumb"></div>`}<div><strong>${esc(bname(u.brand))}</strong> · ${n} file${n === 1 ? "" : "s"}${(u.assets || []).some(a => a.filter === false) ? " · No filter" : ""}<div class="note">${esc((u.prompt || "No brief").slice(0, 90))}</div></div>${u.last_error && u.status === "queued" ? `<div class="err">Last try failed: ${esc(u.last_error)}</div>` : ""}</div><span class="tag ${esc(u.status)}">${{ queued: u.last_error ? "Retrying soon" : macOnline() ? "Up next" : "Waiting for Mac", generating: "Writing…", drafted: "Drafted" }[u.status] || esc(u.status)}</span></div>`;
   }).join("") : `<p class="note">No batches yet.</p>`;
 }
 

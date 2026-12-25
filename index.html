@@ -46,6 +46,8 @@ nav a b{background:var(--red);color:#fff;border-radius:99px;font-size:12px;paddi
 label{display:block;font-weight:600;font-size:14px;margin:14px 0 6px}
 textarea,input,select{width:100%;font:16px/1.45 Inter;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px 12px;min-height:44px}
 textarea{resize:vertical}
+.check{display:flex;align-items:center;gap:10px;min-height:44px;margin:10px 0 0;cursor:pointer}
+.check input{width:20px;height:20px;min-height:0;flex:none;margin:0;padding:0;accent-color:var(--red);cursor:pointer}
 :focus-visible{outline:3px solid var(--red);outline-offset:2px}
 .btn{min-height:44px;padding:0 18px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:600 15px Inter;cursor:pointer}
 .btn.pri{background:var(--red);border-color:var(--red);color:#fff}.btn.ok{background:var(--ok);border-color:var(--ok);color:#fff}
@@ -123,6 +125,8 @@ textarea{resize:vertical}
         <textarea id="upPrompt" rows="5" placeholder="e.g. New drop: Travis Scott Jordan 1 Low Mocha, sizes US 8–11 in stock. Push urgency, mention free same-day delivery in SG."></textarea>
         <label for="upGoal">Format</label>
         <select id="upGoal"><option value="auto">Let Claude choose</option><option value="carousel">Carousel post</option><option value="reel">Reel / TikTok video</option><option value="single">Single image post</option><option value="story">Story</option></select>
+        <div id="filterRow"><label class="check" for="upFilter"><input type="checkbox" id="upFilter" checked aria-describedby="filterNote">Apply filter to photos</label>
+        <p class="note" id="filterNote" style="margin:0">Untick to keep your photos' own colours. They're still sized for the post, and children's photos are still blurred.</p></div>
         <div class="row" style="margin-top:16px"><button class="btn pri" id="genBtn" type="submit" value="now">Generate now</button><button class="btn" id="upBtn" type="submit" value="queue">Upload, don't wait</button></div>
         <p class="note" id="upStatus" role="status" style="margin:8px 0 0">While your Mac is online, every upload is drafted straight away (about a minute). Generate now waits and opens Review; Upload, don't wait lets you keep uploading. If your Mac is off, uploads wait until it's back.</p>
       </form>

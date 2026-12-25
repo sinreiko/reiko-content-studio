@@ -425,6 +425,10 @@ const adjKey = (a) => JSON.stringify(a?.adjust || null);
 const isPhoto = (a) => (a.contentType || "").startsWith("image/") && /^https:\/\//.test(a.url || "");
 const srcOf = (a) => a.original || a;   // always edit from the untouched upload, never re-edit an edit
 
+// The upload form's "Apply filter" box: unticked puts `filter: false` on each photo, which stays with the
+// untouched upload through blurring, editing and rewrites. No brand look then, on the Mac or in Adobe.
+const noFilter = (a) => { const s = srcOf(a || {}); return (s.upload || s).filter === false; };
+
 // Edit a draft's photos for its format. Photos already edited the right way are left alone, so a
 // rewrite only redoes them if the format or the first carousel photo changed. dryRun: no uploads.
 async function editDraftPhotos(brandId, assets, format, { dryRun = false, posting = false } = {}) {
@@ -436,10 +440,11 @@ async function editDraftPhotos(brandId, assets, format, { dryRun = false, postin
   const use = one ? [0] : idx;
   const lead = srcOf(assets[use[0]]).url;
   // already edited this way, from this exact source photo, with its current adjustment
-  const wantTone = ADOBE_LOOK[brandId] ? "adobe" : BRAND_TONE[brandId] ? "mac" : "none";
+  const plain = use.some((i) => noFilter(assets[i]));
+  const wantTone = plain ? "none" : ADOBE_LOOK[brandId] ? "adobe" : BRAND_TONE[brandId] ? "mac" : "none";
   // at posting time a Mac-look fallback is kept: changing the photos then would skip your approval
   const ok = (a) => a.edited === shape && a.original && a.original.url === srcOf(a).url && a.adj === adjKey(srcOf(a))
-    && (shape !== "carousel" || a.lead === lead) && (posting || (a.tone || "mac") === wantTone || wantTone === "none");
+    && (shape !== "carousel" || a.lead === lead) && (posting || (a.tone || "mac") === wantTone || (wantTone === "none" && !plain));
   if (use.every((i) => ok(assets[i]))) return { assets, edited: 0, shape };
   const bufs = [];
   for (const i of use) {
@@ -448,8 +453,8 @@ async function editDraftPhotos(brandId, assets, format, { dryRun = false, postin
     if (!res.ok) throw new Error(`couldn't download ${s.name || `asset ${i}`} (HTTP ${res.status})`);
     bufs.push(Buffer.from(await res.arrayBuffer()));
   }
-  let toneLook = BRAND_TONE[brandId], toned = BRAND_TONE[brandId] ? "mac" : "none", adobeError = null;
-  if (ADOBE_LOOK[brandId] && !dryRun) {
+  let toneLook = plain ? null : BRAND_TONE[brandId], toned = toneLook ? "mac" : "none", adobeError = null;
+  if (ADOBE_LOOK[brandId] && !plain && !dryRun) {
     try {
       const got = await adobeTone(brandId, use.map((i, k) => ({ key: srcOf(assets[i]).url, buf: bufs[k] })));
       use.forEach((i, k) => { bufs[k] = got.get(srcOf(assets[i]).url); });
@@ -472,7 +477,7 @@ async function editDraftPhotos(brandId, assets, format, { dryRun = false, postin
     }
     next[i] = { url, name: s.name, path: p, size: out[k].length, contentType: "image/jpeg", edited: shape, tone: toned, adj: adjKey(s), ...(shape === "carousel" ? { lead } : {}), original: s };
   }
-  return { assets: next, edited: use.length, shape, tone: toned, adobeError };
+  return { assets: next, edited: use.length, shape, tone: toned, adobeError, plain };
 }
 
 // "milestone photo 1, milestone photo 2, ..." -> "12 areas: milestone photo 1-12"-style short text
@@ -636,7 +641,7 @@ function markSlides(assets) {
 }
 
 function editNote(brandId, shape, r = {}) {
-  const t = r.tone === "adobe" ? "colour and tone in Adobe (auto tone + brand look), "
+  const t = r.plain ? "no filter, " : r.tone === "adobe" ? "colour and tone in Adobe (auto tone + brand look), "
     : r.adobeError ? "colour and tone on the Mac (Adobe didn't work this time; ask for a rewrite to try again), "
     : BRAND_TONE[brandId] ? "colour and tone, " : "";
   return shape === "carousel" ? ` Photos edited: ${t}all slides sized to the first photo's shape.`
@@ -697,7 +702,8 @@ async function draftUpload(id) {
     const assets = u.assets || [];
     const out = await withTempDir(async (dir) => {
       const list = await fetchMedia(assets, dir);
-      const o = await runClaude(draftPrompt(brand, u, list), dir);
+      const plain = assets.some(noFilter) ? "\n\nThe owner turned the photo filter off for this upload: leave photo_adjustments empty." : "";
+      const o = await runClaude(draftPrompt(brand, u, list) + plain, dir);
       return allAreas(o).length ? refineBlur(o, dir) : o;
     });
     // photo changes use the upload's asset numbers, so apply them before reordering
@@ -713,7 +719,8 @@ async function draftUpload(id) {
         blurWarning = `Blur still needed (automatic blur failed): ${summarise(allAreas(out).map((r) => r.what))}. ${blurWarning}`.trim();
       }
     }
-    const adj = setAdjustments(cur, out.photo_adjustments);
+    // filter off: colours stay as uploaded; brightness changes only come from review comments
+    const adj = setAdjustments(cur, out.photo_adjustments.filter((x) => !noFilter(cur[x.asset])));
     cur = adj.assets;
     if (adj.changed.length) note += ` Adjusted: ${adj.changed.map((c) => `photo ${c.i + 1} brightness ×${c.adj.brightness}`).join(", ")}.`;
     // near-duplicates stay on the draft (so nothing is lost) but don't post; they go last
@@ -778,6 +785,7 @@ async function reviseDraft(id) {
         if (a.skipped) now.push("currently left out of the post");
         if (s.blurred) now.push(`currently blurred: ${s.blurred}`);
         if (s.adjust) now.push(`current adjustment: brightness ${s.adjust.brightness}, saturation ${s.adjust.saturation}`);
+        if (noFilter(a)) now.push("the owner turned the photo filter off: change brightness or saturation only if their latest comment asks");
         if (a.edited) now.push("the picture shown is the original upload, before blur and editing");
         return now.length ? `${line} (${now.join("; ")})` : line;
       }).join("\n");
