@@ -55,9 +55,27 @@ $("#loginForm").addEventListener("submit", async e => {
   const { data, error } = await sb.auth.signInWithPassword({ email, password: pass.value });
   btn.disabled = false; pass.value = "";
   if (error) { st.textContent = /invalid/i.test(error.message) ? "Wrong email or password." : "Couldn't sign in: " + error.message; return; }
-  lset("cs-email", email); st.textContent = "";
-  if (!signedIn && data.session) { signedIn = true; route(); start(data.session); }
+  lset("cs-email", email); st.textContent = "Checking access…";
+  await admit(data.session);
 });
+// Logins are shared with the rest of the Supabase project, so an account also needs a studio role
+// (public.studio_roles). The database enforces it on every table; this just turns others away politely.
+let admitting = null;
+function admit(session) {
+  if (signedIn || !session) return;
+  return admitting ??= (async () => {
+    const st = $("#loginStatus");
+    try {
+      const { data: ok, error } = await sb.rpc("studio_has_access");
+      if (error) { st.textContent = "Couldn't check your access: " + error.message; return; }
+      if (ok !== true) {
+        await sb.auth.signOut({ scope: "local" });
+        st.textContent = "This account doesn't have access to the studio."; return;
+      }
+      st.textContent = ""; signedIn = true; route(); start(session);
+    } finally { admitting = null; }
+  })();
+}
 $("#signOut").addEventListener("click", async () => { await sb.auth.signOut(); location.reload(); });
 
 /* ---------- brand chips ---------- */
@@ -345,7 +363,7 @@ async function start(session) {
   me = session.user.email || "You";
   try {
     await Promise.all(Object.keys(Q).map(loadTable));
-    if (!Object.keys(S.brands).length) banner("Signed in as " + me + ", but this email isn't on the allow list yet. Add it to allowed_users in Supabase (see README).");
+    if (!Object.keys(S.brands).length) banner("Signed in as " + me + ", but there are no brands in the database yet.");
     else banner("");
   } catch (err) { banner("Couldn't load the studio: " + (err?.message || "network error")); }
   renderAll(true);
@@ -359,9 +377,8 @@ async function start(session) {
 
 renderChips(); route();
 const { data: { session } } = await sb.auth.getSession();
-signedIn = !!session; route();
-if (session) start(session);
+await admit(session);
 sb.auth.onAuthStateChange((ev, s) => {
-  if (ev === "SIGNED_IN" && !signedIn && s) { signedIn = true; route(); start(s); }
+  if (ev === "SIGNED_IN" && !signedIn && s) setTimeout(() => admit(s), 0); // not inside the callback: supabase-js holds its auth lock here
   if (ev === "SIGNED_OUT") { signedIn = false; route(); }
 });
