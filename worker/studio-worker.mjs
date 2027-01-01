@@ -19,8 +19,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const SUPABASE_URL = process.env.STUDIO_SUPABASE_URL || "https://msivnrvyowuewmcihvkr.supabase.co";
-const SUPABASE_KEY = process.env.STUDIO_SUPABASE_KEY || "sb_publishable_9DFLYfdYGdKe7urI6QI1jw_y0-y4xXQ";
+const SUPABASE_URL = process.env.STUDIO_SUPABASE_URL || "https://sbfpqkilhfmsqsbxsjeo.supabase.co";
+const SUPABASE_KEY = process.env.STUDIO_SUPABASE_KEY || "sb_publishable_g4xhnmStITyRGZCu5uinSg_9NcPPw_L";
 const CLAUDE_BIN = process.env.CLAUDE_BIN || "claude";
 const CLAUDE_MODEL = process.env.STUDIO_CLAUDE_MODEL || ""; // empty = Claude Code's default for your plan
 const WORKER_ID = "mac";
