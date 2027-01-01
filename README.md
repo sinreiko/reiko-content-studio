@@ -121,6 +121,20 @@ The Mac turns photos into JPEGs, which is all Instagram accepts. Photos outside 
 
 Videos don't need this.
 
+### 6. Posting from Supabase instead (Mac can be off)
+Instagram posting can run in Supabase on the free plan, so an 8pm post goes out even when the Mac is off or asleep. Drafting and photo edits stay on the Mac (they use Claude Code, your Claude plan, and photo tools Supabase can't run).
+
+- **How it works:** a timer (`pg_cron`) calls the `post-due` function every minute. It follows the same rules as the Mac: 8pm slots, brands set to **Post automatically**, 3 tries 10 minutes apart, and the no-double-post check (if Instagram's answer to "publish" is lost, the retry asks Instagram whether it went up before posting again). Long video processing is spread over several minutes instead of one long wait.
+- **Where tokens are kept:** in a private table only the function can read. The site and the Mac can save a token but never read one back. Instagram-login tokens are refreshed there weekly.
+- **Only one poster:** `studio_settings.poster` says who posts, `mac` or `cloud`. The Mac stops posting the moment it says `cloud`, and the function does nothing while it says `mac`.
+- **What still needs the Mac:** a draft's photos have to be edited for their format (the Mac does this when it drafts, and again as soon as you approve if something changed), and videos over 50 MB live only on the Mac. Until then the draft shows "Waiting for the Mac…" and posts within a minute of the Mac finishing. More than 3 hours late, it moves to the next free 8pm.
+
+Setting it up:
+1. Deploy `supabase/functions/post-due` with **Verify JWT** off (it checks its own secret): `supabase functions deploy post-due --no-verify-jwt`.
+2. Run `supabase/006_cloud_posting.sql` in the SQL Editor.
+3. On the Mac: `node ~/content-studio-worker/studio-worker.mjs ig-to-cloud` copies the Instagram tokens across (it prints no tokens).
+4. Switch over, at a time when nothing is mid-post: `update studio_settings set value = '"cloud"' where key = 'poster';`. To go back: the same with `'"mac"'`.
+
 ## How it flows
 `uploads` (queued) → your Mac (Claude Code) writes `drafts` (review) → you approve, or comment to get `changes` → your Mac posts it (`posting`) and marks it `posted`.
 `adtests`: you request one → Claude writes versions A and B (review) → you approve → Claude creates the campaign paused, checks it, then launches it.
